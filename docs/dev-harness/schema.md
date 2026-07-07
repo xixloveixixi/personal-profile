@@ -295,7 +295,6 @@
     priority         INT             NOT NULL DEFAULT 0    COMMENT '优先级，升序',
     deadline         DATE            NULL                  COMMENT '截止日期',
     status           VARCHAR(32)     NOT NULL DEFAULT 'not_started' COMMENT '状态：not_started / active / completed / paused',
-    progress_percent INT             NOT NULL DEFAULT 0    COMMENT '进度 0-100',
     created_at       DATETIME(3)     NOT NULL,
     updated_at       DATETIME(3)     NOT NULL,
     deleted_at       DATETIME(3)     NULL,
@@ -307,7 +306,7 @@
   - `idx_owner_status(owner_id, status)`：支撑按 owner 和状态过滤目标列表。
   - `idx_deleted_at`：GORM 软删除查询过滤。
 - **关联接口**：`GET /api/private/learning/goals`、`POST /api/private/learning/goals`、`PUT /api/private/learning/goals/:id`、`DELETE /api/private/learning/goals/:id`。
-- **备注**：`goal_type` 枚举值 `interview` / `project` / `skill`；`status` 枚举值 `not_started` / `active` / `completed` / `paused`。
+- **备注**：`goal_type` 枚举值 `interview` / `project` / `skill`；`status` 枚举值 `not_started` / `active` / `completed` / `paused`。目标不再维护进度百分比；当同一目标下所有有效关联计划（未软删且 `status != archived`）均为 `completed` 时，后端自动将目标状态改为 `completed`。
 
 ## 已冻结表（Pipeline 验证 / REQ-20260603-01）
 

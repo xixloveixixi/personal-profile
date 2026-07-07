@@ -35,7 +35,6 @@ export default function LearningDashboardPage() {
     { title: '类型', dataIndex: 'goalType', key: 'goalType', render: (v: string) => <Tag>{v || '-'}</Tag> },
     { title: '状态', dataIndex: 'status', key: 'status', render: (v: string) => <Tag color={v === 'completed' ? 'green' : v === 'active' ? 'blue' : 'default'}>{v}</Tag> },
     { title: '优先级', dataIndex: 'priority', key: 'priority', width: 80 },
-    { title: '进度', dataIndex: 'progressPercent', key: 'progressPercent', width: 80, render: (v: number) => `${v}%` },
     { title: '截止日期', dataIndex: 'deadline', key: 'deadline', render: (v: string | null) => v || '-' },
   ]
 

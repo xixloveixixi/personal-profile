@@ -729,7 +729,8 @@ Go 后端不提供以下接口：
 | `priority` | int | 优先级 |
 | `deadline` | date | 截止日期 |
 | `status` | varchar(32) | not_started / active / completed / paused |
-| `progress_percent` | int | 进度百分比 |
+
+学习目标不再维护进度百分比。目标状态由绑定学习计划聚合：同一目标下所有有效关联计划（未软删且 `status != archived`）均为 `completed` 时，后端自动将目标状态更新为 `completed`。
 
 ### 10.11 学习计划表 `learning_plan`
 

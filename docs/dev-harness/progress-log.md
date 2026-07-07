@@ -1187,3 +1187,59 @@
 - [x] `progress-log.md` 已更新。
 - [x] `pitfalls.md` 已补充 package-lock 冲突标记踩坑。
 - [x] 下一阶段范围已明确。
+
+## 2026-07-07（学习目标进度字段移除与计划完成驱动目标状态）
+
+### 今日目标
+- 按用户确认的 A 方案调整学习目标模型：移除目标进度百分比，改为由同一目标下所有有效关联计划完成情况自动驱动目标状态。
+
+### 今日完成
+- 新增设计 spec 并提交：`docs/superpowers/specs/2026-07-07-learning-goal-plan-status-design.md`，提交 `d294474 docs: design goal status sync from plans`。
+- 更新契约与 schema：
+  - `learning_goal` 不再包含 `progress_percent`。
+  - `GET/POST/PUT /api/private/learning/goals` 不再返回或接收 `progressPercent`。
+- 更新 migration 与 seed：
+  - 新库初始化 SQL `0003_learning.sql` 移除 `progress_percent`。
+  - 新增 `20260707160000_drop_learning_goal_progress_percent.sql`，用于旧库删除旧列。
+  - `seed_003_learning.sql` 移除旧列写入。
+- 更新 Go 后端：
+  - `LearningGoal` model、DTO、请求结构移除 `ProgressPercent`。
+  - `LearningPlanRepo.SyncGoalStatusFromPlans` 聚合有效关联计划状态，`archived` 计划不参与判断。
+  - 创建、更新、删除计划以及任务状态导致计划状态变化后，会重新同步关联目标状态。
+  - 计划 `goalId` 绑定时增加 owner 校验，避免跨 owner 或不存在目标被绑定。
+- 更新前端：
+  - 前端 `LearningGoal` 类型、概览表格、目标管理表格和表单移除“进度”字段。
+
+### 当前阻塞
+- 无。
+
+### 关键决策
+- 目标没有有效关联计划时，不自动改为 completed。
+- 目标存在有效关联计划且全部 completed 时，目标自动改为 completed。
+- 目标原本 completed，但存在未完成有效计划时，自动改回 active。
+- paused 目标不会被未完成计划强行恢复为 active。
+- archived 计划既不参与目标状态聚合，也不会被任务状态同步逻辑自动改回 active/completed。
+
+### 验收结果
+- `go test ./...` 通过。
+- `npm run lint` 通过；仅保留既有 `<img>` 与 hook dependency warning。
+- `npm run type-check` 通过。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍保留既有 21/24 warning。
+- `rg "progressPercent|progress_percent|ProgressPercent"` 检查：可执行代码和契约已清理；仅剩设计 spec 的历史背景/验收文字、drop migration 文件名对应列名、测试用例中用于验证拒绝旧字段的输入。
+- 真实 DB migration 验收：
+  - 迁移前 `SHOW COLUMNS FROM learning_goal LIKE 'progress_percent'` 可见旧列。
+  - `backend/migrations/20260707160000_drop_learning_goal_progress_percent.sql` 初版 `DROP COLUMN IF EXISTS` 在 MySQL 9.6 报语法错误；已修正为 `DROP COLUMN progress_percent` 后执行成功。
+  - 迁移后 `SHOW COLUMNS FROM learning_goal LIKE 'progress_percent'` 返回空，确认旧列已删除。
+- 写入型 curl 等价验收通过（临时后端端口 8081，当前代码 + 本地 MySQL）：
+  - 创建临时目标 `learning_goal.id=14`，初始状态 `active`。
+  - 创建一个 `archived` 计划和两个有效 `active` 计划；两个有效计划各创建一条 pending task。
+  - 完成第一个计划任务后，目标仍为 `active`。
+  - 完成第二个计划任务后，两个有效计划均 completed，目标自动变为 `completed`。
+  - 将第一个任务改回 pending 后，目标自动回到 `active`。
+  - 临时 goal/plan/task 已通过 API 删除并复查为软删除状态：goal `id=14`、plans `id=12/13/14`、tasks `id=61/62` 均有 `deleted_at`。
+
+### Gate 状态
+- [x] 学习目标接口和前端不再暴露 `progressPercent`。
+- [x] 后端计划状态变更会触发目标状态聚合。
+- [x] 真实 DB migration 后 `learning_goal.progress_percent` 已删除。
+- [x] curl 验收“同一目标下两个计划全部完成后目标 completed；任一计划改回未完成后目标 active”通过。

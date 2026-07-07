@@ -21,37 +21,34 @@ func NewLearningGoalHandler(repo *repository.LearningGoalRepo) *LearningGoalHand
 }
 
 type learningGoalDTO struct {
-	ID              uint64  `json:"id"`
-	Title           string  `json:"title"`
-	Description     *string `json:"description"`
-	GoalType        string  `json:"goalType"`
-	Priority        int     `json:"priority"`
-	Deadline        *string `json:"deadline"`
-	Status          string  `json:"status"`
-	ProgressPercent int     `json:"progressPercent"`
+	ID          uint64  `json:"id"`
+	Title       string  `json:"title"`
+	Description *string `json:"description"`
+	GoalType    string  `json:"goalType"`
+	Priority    int     `json:"priority"`
+	Deadline    *string `json:"deadline"`
+	Status      string  `json:"status"`
 }
 
 func toLearningGoalDTO(g *model.LearningGoal) learningGoalDTO {
 	return learningGoalDTO{
-		ID:              g.ID,
-		Title:           g.Title,
-		Description:     g.Description,
-		GoalType:        g.GoalType,
-		Priority:        g.Priority,
-		Deadline:        g.Deadline,
-		Status:          g.Status,
-		ProgressPercent: g.ProgressPercent,
+		ID:          g.ID,
+		Title:       g.Title,
+		Description: g.Description,
+		GoalType:    g.GoalType,
+		Priority:    g.Priority,
+		Deadline:    g.Deadline,
+		Status:      g.Status,
 	}
 }
 
 type learningGoalReq struct {
-	Title           string  `json:"title"`
-	Description     *string `json:"description"`
-	GoalType        string  `json:"goalType"`
-	Priority        int     `json:"priority"`
-	Deadline        *string `json:"deadline"`
-	Status          string  `json:"status"`
-	ProgressPercent int     `json:"progressPercent"`
+	Title       string  `json:"title"`
+	Description *string `json:"description"`
+	GoalType    string  `json:"goalType"`
+	Priority    int     `json:"priority"`
+	Deadline    *string `json:"deadline"`
+	Status      string  `json:"status"`
 }
 
 // GetLearningGoals GET /api/private/learning/goals
@@ -82,14 +79,13 @@ func (h *LearningGoalHandler) CreateLearningGoal(c *gin.Context) {
 	}
 	ownerID := getOwnerIDFromContext(c)
 	goal := &model.LearningGoal{
-		OwnerID:         ownerID,
-		Title:           req.Title,
-		Description:     req.Description,
-		GoalType:        defaultStr(req.GoalType, "skill"),
-		Priority:        req.Priority,
-		Deadline:        req.Deadline,
-		Status:          defaultStr(req.Status, "not_started"),
-		ProgressPercent: req.ProgressPercent,
+		OwnerID:     ownerID,
+		Title:       req.Title,
+		Description: req.Description,
+		GoalType:    defaultStr(req.GoalType, "skill"),
+		Priority:    req.Priority,
+		Deadline:    req.Deadline,
+		Status:      defaultStr(req.Status, "not_started"),
 	}
 	if err := h.repo.Create(goal); err != nil {
 		Fail(c, http.StatusInternalServerError, 50000, "创建失败")
@@ -131,7 +127,6 @@ func (h *LearningGoalHandler) UpdateLearningGoal(c *gin.Context) {
 	if req.Status != "" {
 		goal.Status = req.Status
 	}
-	goal.ProgressPercent = req.ProgressPercent
 
 	if err := h.repo.Update(goal); err != nil {
 		Fail(c, http.StatusInternalServerError, 50000, "更新失败")

@@ -42,6 +42,10 @@ func (h *LearningPlanHandler) syncPlanStatus(planID uint64) {
 	if err != nil {
 		return
 	}
+	if plan.Status == "archived" {
+		h.syncGoalStatus(plan.GoalID)
+		return
+	}
 
 	nextStatus := plan.Status
 	switch {
@@ -54,11 +58,28 @@ func (h *LearningPlanHandler) syncPlanStatus(planID uint64) {
 	}
 
 	if nextStatus == plan.Status {
+		h.syncGoalStatus(plan.GoalID)
 		return
 	}
 
 	plan.Status = nextStatus
 	_ = h.planRepo.Update(plan)
+	h.syncGoalStatus(plan.GoalID)
+}
+
+func (h *LearningPlanHandler) syncGoalStatus(goalID *uint64) {
+	if goalID == nil {
+		return
+	}
+	_ = h.planRepo.SyncGoalStatusFromPlans(*goalID)
+}
+
+func (h *LearningPlanHandler) syncChangedGoalStatuses(oldGoalID, newGoalID *uint64) {
+	h.syncGoalStatus(oldGoalID)
+	if oldGoalID != nil && newGoalID != nil && *oldGoalID == *newGoalID {
+		return
+	}
+	h.syncGoalStatus(newGoalID)
 }
 
 // ==================== Plan DTOs ====================
@@ -205,6 +226,17 @@ func (h *LearningPlanHandler) CreatePlan(c *gin.Context) {
 		return
 	}
 	ownerID := getOwnerIDFromContext(c)
+	if req.GoalID != nil {
+		goal, err := h.goalRepo.FindByID(*req.GoalID)
+		if errors.Is(err, repository.ErrNotFound) || err == nil && goal.OwnerID != ownerID {
+			Fail(c, http.StatusBadRequest, 40001, "目标不存在")
+			return
+		}
+		if err != nil {
+			Fail(c, http.StatusInternalServerError, 50000, "查询目标失败")
+			return
+		}
+	}
 	plan := &model.LearningPlan{
 		OwnerID:     ownerID,
 		GoalID:      req.GoalID,
@@ -219,6 +251,7 @@ func (h *LearningPlanHandler) CreatePlan(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "创建失败")
 		return
 	}
+	h.syncGoalStatus(plan.GoalID)
 	OK(c, toLearningPlanDTO(plan))
 }
 
@@ -238,6 +271,12 @@ func (h *LearningPlanHandler) UpdatePlan(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "查询失败")
 		return
 	}
+	ownerID := getOwnerIDFromContext(c)
+	if plan.OwnerID != ownerID {
+		Fail(c, http.StatusNotFound, 40400, "计划不存在")
+		return
+	}
+	oldGoalID := plan.GoalID
 	var req createPlanReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		Fail(c, http.StatusBadRequest, 40001, "参数错误")
@@ -245,6 +284,17 @@ func (h *LearningPlanHandler) UpdatePlan(c *gin.Context) {
 	}
 	if req.Title != "" {
 		plan.Title = req.Title
+	}
+	if req.GoalID != nil {
+		goal, err := h.goalRepo.FindByID(*req.GoalID)
+		if errors.Is(err, repository.ErrNotFound) || err == nil && goal.OwnerID != ownerID {
+			Fail(c, http.StatusBadRequest, 40001, "目标不存在")
+			return
+		}
+		if err != nil {
+			Fail(c, http.StatusInternalServerError, 50000, "查询目标失败")
+			return
+		}
 	}
 	plan.GoalID = req.GoalID
 	plan.Description = req.Description
@@ -261,6 +311,7 @@ func (h *LearningPlanHandler) UpdatePlan(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "更新失败")
 		return
 	}
+	h.syncChangedGoalStatuses(oldGoalID, plan.GoalID)
 	OK(c, toLearningPlanDTO(plan))
 }
 
@@ -271,7 +322,21 @@ func (h *LearningPlanHandler) DeletePlan(c *gin.Context) {
 		Fail(c, http.StatusBadRequest, 40001, "id 格式错误")
 		return
 	}
-	// 级联软删关联的 learning_task
+	plan, err := h.planRepo.FindByID(id)
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "计划不存在")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "查询计划失败")
+		return
+	}
+	ownerID := getOwnerIDFromContext(c)
+	if plan.OwnerID != ownerID {
+		Fail(c, http.StatusNotFound, 40400, "计划不存在")
+		return
+	}
+	goalID := plan.GoalID
 	_ = h.taskRepo.DeleteByPlanID(id)
 
 	if err := h.planRepo.Delete(id); err != nil {
@@ -282,6 +347,7 @@ func (h *LearningPlanHandler) DeletePlan(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "删除失败")
 		return
 	}
+	h.syncGoalStatus(goalID)
 	OK(c, gin.H{"id": id})
 }
 

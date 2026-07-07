@@ -487,8 +487,7 @@
       "goalType": "skill",
       "priority": 1,
       "deadline": "2026-07-01",
-      "status": "in_progress",
-      "progressPercent": 30
+      "status": "active"
     }
   ]
   ```
@@ -508,8 +507,7 @@
   | goalType        | string | 否 | 目标类型 |
   | priority        | int    | 否 | 优先级，默认 0 |
   | deadline        | string | 否 | 截止日期 `YYYY-MM-DD` |
-  | status          | string | 否 | 状态，默认 `pending` |
-  | progressPercent | int    | 否 | 进度百分比，默认 0 |
+  | status          | string | 否 | 状态，默认 `not_started` |
 - **成功响应 data**：新增后完整 goal。
 - **错误码**：`40001` / `40100` / `40300` / `50000`。
 - **关联表**：`learning_goal`。

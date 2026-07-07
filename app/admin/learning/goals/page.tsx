@@ -54,7 +54,7 @@ export default function LearningGoalsPage() {
   const handleAfterOpenChange = useCallback((open: boolean) => {
     if (!open) return
     if (!editing) {
-      form.setFieldsValue({ title: '', description: '', goalType: 'skill', priority: 0, deadline: null, status: 'not_started', progressPercent: 0 })
+      form.setFieldsValue({ title: '', description: '', goalType: 'skill', priority: 0, deadline: null, status: 'not_started' })
       return
     }
     form.setFieldsValue({
@@ -108,7 +108,6 @@ export default function LearningGoalsPage() {
     { title: '类型', dataIndex: 'goalType', key: 'goalType', render: (v: string) => <Tag>{v || '-'}</Tag> },
     { title: '状态', dataIndex: 'status', key: 'status', render: (v: string) => <Tag color={v === 'completed' ? 'green' : v === 'active' ? 'blue' : 'default'}>{v}</Tag> },
     { title: '优先级', dataIndex: 'priority', key: 'priority', width: 80 },
-    { title: '进度', dataIndex: 'progressPercent', key: 'progressPercent', width: 80, render: (v: number) => `${v}%` },
     { title: '截止日期', dataIndex: 'deadline', key: 'deadline', render: (v: string | null) => v || '-' },
     {
       title: '操作', key: 'action', width: 144,
@@ -162,9 +161,6 @@ export default function LearningGoalsPage() {
           </Form.Item>
           <Form.Item label="状态" name="status">
             <Select options={[{ value: 'not_started', label: '未开始' }, { value: 'active', label: '进行中' }, { value: 'completed', label: '已完成' }, { value: 'paused', label: '已暂停' }]} />
-          </Form.Item>
-          <Form.Item label="进度" name="progressPercent">
-            <InputNumber min={0} max={100} className="w-full" addonAfter="%" />
           </Form.Item>
         </Form>
       </Modal>

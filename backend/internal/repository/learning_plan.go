@@ -71,3 +71,64 @@ func (r *LearningPlanRepo) DecrementCompletedTasks(planID uint64) error {
 	return r.db.Model(&model.LearningPlan{}).Where("id = ?", planID).
 		UpdateColumn("completed_tasks", gorm.Expr("completed_tasks - 1")).Error
 }
+
+// SyncGoalStatusFromPlans updates a goal status from its non-archived linked plans.
+func (r *LearningPlanRepo) SyncGoalStatusFromPlans(goalID uint64) error {
+	if goalID == 0 {
+		return nil
+	}
+
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		return syncGoalStatusFromPlansTx(tx, goalID)
+	})
+}
+
+func syncGoalStatusFromPlansTx(tx *gorm.DB, goalID uint64) error {
+	if goalID == 0 {
+		return nil
+	}
+
+	var goal model.LearningGoal
+	err := tx.Where("id = ?", goalID).First(&goal).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var total int64
+	if err := tx.Model(&model.LearningPlan{}).
+		Where("goal_id = ? AND status <> ?", goalID, "archived").
+		Count(&total).Error; err != nil {
+		return err
+	}
+	if total == 0 {
+		return nil
+	}
+
+	var completed int64
+	if err := tx.Model(&model.LearningPlan{}).
+		Where("goal_id = ? AND status = ?", goalID, "completed").
+		Count(&completed).Error; err != nil {
+		return err
+	}
+
+	nextStatus := goal.Status
+	switch {
+	case completed == total:
+		nextStatus = "completed"
+	case goal.Status == "completed":
+		nextStatus = "active"
+	}
+	if goal.Status == "paused" && nextStatus == "active" {
+		return nil
+	}
+	if nextStatus == goal.Status {
+		return nil
+	}
+
+	return tx.Model(&model.LearningGoal{}).
+		Where("id = ?", goalID).
+		Update("status", nextStatus).Error
+}

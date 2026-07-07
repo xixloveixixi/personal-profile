@@ -25,7 +25,6 @@ CREATE TABLE IF NOT EXISTS learning_goal (
   priority         INT             NOT NULL DEFAULT 0    COMMENT '优先级，升序',
   deadline         DATE            NULL                  COMMENT '截止日期',
   status           VARCHAR(32)     NOT NULL DEFAULT 'not_started' COMMENT '状态：not_started / active / completed / paused',
-  progress_percent INT             NOT NULL DEFAULT 0    COMMENT '进度 0-100',
   created_at       DATETIME(3)     NOT NULL,
   updated_at       DATETIME(3)     NOT NULL,
   deleted_at       DATETIME(3)     NULL,

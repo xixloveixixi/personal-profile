@@ -53,7 +53,6 @@ export interface LearningGoal {
   priority: number
   deadline: string | null
   status: string
-  progressPercent: number
 }
 
 export function getLearningProfile(): Promise<LearningProfile> {
