@@ -1049,3 +1049,36 @@ AI 教练聊天页可以展示历史消息，`agent_message` 表也已经持久�
 - 隐式跟踪型：“这个计划/版本怎么样，方便后续跟踪进度吗？”只要含明确时间、频率、周次或任务列表，也必须生成 pending 卡片。
 
 同时保留纯问答负例，如“这个版本怎么样？”、“Go 并发怎么学？”不能开放写工具。
+
+## 补充业务数据不等于图谱上下文生效
+
+### 场景
+
+Stage 12 中，用户已经通过 AI 教练补充了当前目标的薄弱点和学习资料，也确认了 `plan_update` 建议生成学习计划。但再次询问“基于当前目标的知识图谱节点、关系、薄弱点和 next path 说明差距”时，系统仍返回当前目标缺少 `has_weakness`、`recommended_resource` 或 next path 顺序异常。
+
+### 原因
+
+学习目标、学习计划、任务描述、待确认建议和知识图谱是不同生命周期的数据：
+
+- `learning_goal` / `learning_plan` / `learning_task` 是业务真源。
+- `knowledge_suggestion.accept` 确认的是用户认可的事实或业务写入。
+- `knowledge_node` / `knowledge_edge` 是 AI Coach 读取的内部上下文层。
+
+如果 `plan_update.accept` 只写业务计划，不把任务、资料和弱点同步成图谱节点/关系，AI Coach 读取 goal graph 时仍看不到这些内容。用户感知上是“我明明补充了”，系统事实却是“图谱关系没有建立”。
+
+### 解决方案
+
+- 增加只读 `integrity` 检查，明确指出当前目标缺少哪些图谱节点/边，以及证据来自哪个 goal/plan/task/suggestion。
+- 增加目标级 `sync`，按 `goalId` 幂等补齐任务节点、`supports_goal`、资料节点、`recommended_resource` 和已确认薄弱点关系。
+- `plan_update.accept` 成功后必须自动同步当前目标图谱，不能只写 `learning_plan` / `learning_task`。
+- 任务描述中的资料只有出现明确前缀（如 `资料：`、`参考资料：`、`资源：`）才解析为 resource，避免把普通描述误写成资料。
+- `next-path` 排序必须结合计划开始时间和任务 `sortOrder`，不能只按图谱边返回顺序。
+
+### 下次如何避免
+
+凡是新增“业务真源 -> AI 上下文层”的能力，都要同时定义：
+
+- 业务表写入后如何同步到 AI 可读上下文。
+- 如何幂等 upsert，避免重复节点/边。
+- 如何检查已确认数据是否真的进入当前目标子图。
+- 接口验收必须覆盖“写入业务数据后，下一轮 AI 工具能读到”的闭环，不能只验收业务表本身。

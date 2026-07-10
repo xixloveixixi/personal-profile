@@ -2541,3 +2541,56 @@
 - [x] 后端计划状态变更会触发目标状态聚合。
 - [x] 真实 DB migration 后 `learning_goal.progress_percent` 已删除。
 - [x] curl 验收“同一目标下两个计划全部完成后目标 completed；任一计划改回未完成后目标 active”通过。
+
+## 2026-07-10（Stage 12 图谱同步与完整性检查设计冻结）
+
+### 今日目标
+- 先写入设计文档和 harness 契约，再进入图谱同步修复开发。
+
+### 今日完成
+- 新增设计文档：`docs/superpowers/specs/2026-07-10-knowledge-graph-sync-integrity-design.md`。
+- 冻结 Day 10 后端接口契约：
+  - `GET /api/private/learning/knowledge/integrity?goalId=<id>`：只读检查当前目标图谱缺口。
+  - `POST /api/private/learning/knowledge/sync`：按目标幂等同步计划任务、资料、已确认薄弱点到图谱。
+- 更新 `plan_update.accept` 契约：
+  - 确认计划建议后必须自动同步当前目标图谱。
+  - accept 响应中 `applied.sync` 返回同步统计。
+  - 校验 `goalId` 归属和目标未软删除。
+- 更新 `next-path` 契约：
+  - 学习任务来源节点按未完成优先、当前时间线、计划开始时间、任务 `sortOrder`、任务 due date、边权重排序。
+  - step 响应补充 `source/planId/taskId/planStartDate/taskSortOrder/status`，供 AI Coach 解释依据。
+- 更新 `schema.md`：
+  - 不新增表。
+  - 补充 `knowledge_node.metadata` / `knowledge_edge.metadata` 的 `source/sourceId/goalId/planId/taskId/syncSource` 约定。
+  - 冻结任务资料节点 slug：`resource-task-<taskId>-<hash>`。
+- 更新 Stage 12 `stage-plan.md`：
+  - 增加 Day 10 图谱同步与完整性检查小闭环。
+  - 明确高级调试页不作为普通用户验收项。
+  - 补充 Gate B/D/E 检查项。
+- 更新旧知识图谱设计 spec：
+  - 将“高级管理维护节点和关系”修正为内部调试/API 能力，不作为当前阶段用户验收项。
+- 更新 `pitfalls.md`：
+  - 新增“补充业务数据不等于图谱上下文生效”。
+
+### 当前阻塞
+- 无代码阻塞；下一步进入后端实现前，需要用户确认本次设计和契约。
+
+### 关键决策
+- 不引入 Graphiti / Mem0 / Neo4j；当前问题先用现有 MySQL 图谱表补齐生命周期。
+- `integrity` 只读，负责解释缺口；`sync` 写入，负责幂等修复。
+- `learning_profile.weaknessSummary` 不直接拆成 weakness 节点，薄弱点仍需来自已确认 suggestion 或已存在可归属节点。
+- 任务资料解析必须保守，只处理明确资料前缀。
+
+### 验收结果
+- 设计文档已写入。
+- API/schema/stage-plan 契约已更新。
+- `npm run harness:check` 通过，0 error；保留 2 个 Stage 12 warning：
+  - Gate D 5/7，Day 10 后端实现闸门待确认。
+  - Gate E 21/28，Day 10 `integrity` / `sync` / next-path 等实现验收待完成。
+
+### Gate 状态
+- [x] Day 10 图谱同步与完整性检查设计已写入 spec。
+- [x] `integrity` / `sync` 接口契约已冻结。
+- [x] `plan_update.accept` 自动同步当前目标图谱的契约已冻结。
+- [x] `next-path` 时间线排序契约已冻结。
+- [ ] `integrity` / `sync` 后端实现和 curl 验收通过。

@@ -634,6 +634,7 @@
 
 > 状态：REQUIREMENT / CONTRACT，已根据用户验收反馈调整用户侧定位：图谱是内部实现，普通用户入口回到 AI 教练聊天页。
 > 设计文档：`docs/superpowers/specs/2026-06-15-learning-knowledge-graph-design.md`
+> 同步与完整性补充设计：`docs/superpowers/specs/2026-07-10-knowledge-graph-sync-integrity-design.md`
 
 ### 阶段目标
 
@@ -662,7 +663,7 @@
 ### Stage 12 设计决策（Day 1 冻结）
 
 - **业务真源边界**：`learning_goal`、`learning_plan`、`learning_task`、`learning_progress`、`public_skill`、`portfolio_project` 继续作为业务主数据真源；`knowledge_node` / `knowledge_edge` 只承担统一上下文层和关系层，不反向替代原表。
-- **同步策略**：第一版不做业务表到图谱的实时自动同步；采用手动触发 `POST /api/private/learning/knowledge/initialize` 做幂等 upsert。系统生成节点/关系以 `slug + metadata.source + metadata.sourceId` 识别，默认允许覆盖系统字段，但不删除用户手工维护的数据。
+- **同步策略**：Day 1 采用手动触发 `POST /api/private/learning/knowledge/initialize` 做全量幂等 upsert；Day 10 补充目标级 `POST /api/private/learning/knowledge/sync` 做当前目标的局部同步，并在 `plan_update.accept` 后自动同步计划任务和资料。系统生成节点/关系以 `slug + metadata.source + metadata.sourceId` 识别，默认允许覆盖系统字段，但不删除用户手工维护的数据。
 - **查询范围**：`goal graph` 第一版只查一跳关系；`next path` 用规则排序，不引入图数据库或复杂图算法。
 - **AI 权限边界**：Agent 第一版只读图谱；图谱写入仅来自已冻结私有接口和初始化接口。
 - **用户侧定位**：普通用户入口回到 `/admin/learning/chat`；`/admin/learning/knowledge-graph` 路由保留为内部调试入口，不出现在学习工作台主菜单；节点/关系维护不作为本阶段用户验收项。
@@ -670,6 +671,7 @@
 - **建议契约冻结**：`knowledge_suggestion` 表和 suggestions 查询/创建/接受/拒绝接口已冻结；实现时 Agent 只能调用创建 pending 建议接口，accept 由用户触发并由 Go 后端事务性写入正式上下文。
 - **画像更新建议边界**：`context_update` 第一版只支持 `learning_profile` 的 `profile_update` 建议。用户确认后，后端只允许 patch `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`，不支持任意长期记忆、任意 JSON 字段或整条画像替换。
 - **建议语义分流边界**：AI 生成待确认建议时必须按写入目标拆卡，不允许只靠 `learningPreference` 兜底。分类优先级为计划 > 目标 > 画像；明确时间、频率、周次或任务列表进入 `plan_update`，结果导向和职业目标进入 `goal_update`，只有稳定长期特征进入 `context_update/profile_update`。确认后 `goal_update` 写 `learning_goal`，`plan_update` 写 `learning_plan` 并可创建 `learning_task`。
+- **图谱同步修复边界**：Day 10 起补充目标级 `integrity` / `sync` 能力。`knowledge_node` / `knowledge_edge` 仍是 AI Coach 上下文层，不替代业务真源；但 `plan_update.accept` 成功后必须自动同步当前目标的计划任务和资料图谱，避免用户确认计划后仍出现当前目标没有子图、资料或 next path 的问题。
 
 ### 闸门检查
 
@@ -696,6 +698,9 @@
 - [x] `context_update/profile_update` 的 payload 格式和 `learning_profile` 白名单字段是否已冻结？
 - [x] `goal_update` / `plan_update` 的 payload 格式、写入目标和字段白名单是否已冻结？
 - [x] 是否确认计划 > 目标 > 画像的语义分类优先级，禁止把短期计划写入 `learningPreference`？
+- [x] 是否确认 Day 10 不引入图数据库，只在现有 MySQL 图谱表上补充同步和完整性检查？
+- [x] 是否确认 `integrity` / `sync` 接口契约已冻结，且 `plan_update.accept` 后需要自动同步当前目标图谱？
+- [x] 是否确认 `next-path` 排序需结合计划开始时间、任务 sortOrder 和当前时间线？
 
 #### Gate C：学习闸门
 
@@ -711,6 +716,8 @@
 - [x] 若进入语义分流实现，是否先补充并冻结 `goal_update` / `plan_update` schema/API payload 契约？
 - [x] 是否明确本阶段验收方式：migration/seed 执行、curl 接口验证、浏览器工作台验证、AI 计划生成验证、`go build ./...`、`npm run build`、agent-service 导入/启动验证？
 - [x] 是否确认不新增图数据库，继续使用 MySQL 表结构表达图谱？
+- [ ] 若进入 Day 10 图谱同步实现，是否先完成 `integrity` / `sync` 后端闭环，再考虑高级调试页入口？
+- [ ] 是否明确 Day 10 验收方式：curl 检查 integrity、sync 幂等、goal graph missingSignals 消除、next-path 7 月任务排在 8 月任务前、`go test/build`、`npm run harness:check`？
 
 #### Gate E：验证闸门
 
@@ -735,6 +742,10 @@
 - [x] Agent 生成建议时能把同一对话拆成目标卡片和计划卡片，且不会把短期计划写入 `learningPreference`。
 - [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
 - [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [ ] `GET /api/private/learning/knowledge/integrity?goalId=<id>` 能列出当前目标图谱缺口，并给出可修复 evidence。
+- [ ] `POST /api/private/learning/knowledge/sync` 能按目标幂等补齐任务节点、`supports_goal`、资料节点、`recommended_resource` 和已确认薄弱点关系。
+- [ ] `plan_update.accept` 后无需手动 initialize，当前目标图谱能读到新计划任务和任务资料。
+- [ ] `next-path` 对学习任务按计划时间线和 `learning_task.sort_order` 排序，当前月任务优先于未来月份任务。
 - [x] `go build ./...` 通过。
 - [x] `npm run build` 通过。
 - [x] agent-service 导入 / 启动验证通过。
@@ -752,21 +763,23 @@
 | Day 1 | 冻结 schema 与 API 契约 | `knowledge_node` / `knowledge_edge` DDL + 私有接口契约 |
 | Day 2 | 后端图谱 CRUD 与初始化 | migration + model/repo/handler/router + curl 基础验证 |
 | Day 3 | 目标子图与路径推荐接口 | summary / goal graph / next path 可用 |
-| Day 4 | 前端上下文预览 | 上下文概览 + 缺失背景说明 + AI 使用预览 |
+| Day 4 | 用户侧上下文收口 | AI 教练聊天页待确认建议 + 缺失背景说明；高级调试页不作为用户验收项 |
 | Day 5 | Agent 只读工具接入 | 图谱工具 + 计划生成 prompt + 聊天依据 |
 | Day 6 | 联调验收与沉淀 | build / curl / 浏览器 / agent-service 验收 |
 | Day 7 | AI 建议确认流设计冻结（后续扩展） | `knowledge_suggestion` schema + API 契约 |
 | Day 8 | AI 建议确认流实现（待确认） | migration + handler/repository + Agent propose 工具 + 聊天页建议卡片 |
 | Day 9 | AI 建议语义分流实现（待确认） | `goal_update` / `plan_update` accept + Agent 拆卡 + 前端类型文案 |
+| Day 10 | 图谱同步与完整性检查（待确认） | `integrity` / `sync` 后端闭环 + `plan_update.accept` 自动同步 + next-path 排序修复 |
 
 ### 降级策略
 
 - 自关联查询复杂：先限制 goal graph 为一跳关系，二跳关系后补。
 - 初始化规则复杂：先只从学习目标、公开技能、项目生成节点，计划/任务来源后补。
 - 路径推荐复杂：先按 `next_step` 和 `has_weakness` 排序，不做复杂图算法。
-- 前端页面耗时：普通用户只在聊天页处理建议；高级上下文页保留概览、同步按钮和维护入口。
+- 前端页面耗时：普通用户只在聊天页处理建议；高级上下文页只保留概览、同步按钮和内部调试入口，不作为当前阶段用户验收项。
 - 建议确认流耗时：先只做文档设计和契约冻结，不让 AI 写正式上下文；实现时可先支持确认/忽略，编辑后确认后补。
 - 语义分流实现耗时：先保证 Agent 创建多张 pending 卡片和前端展示文案正确；`plan_update` 的任务创建可先支持新增计划 + 基础任务，复杂编辑后确认后补。
+- 图谱同步修复耗时：先完成后端 `integrity` / `sync` 和 curl 验收；高级调试页入口后补，普通用户仍通过 AI 教练聊天页使用上下文。
 
 ### 进入前置条件
 

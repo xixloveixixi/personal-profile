@@ -1084,7 +1084,9 @@
   - 初始化通过 `slug` + `metadata.source` + `metadata.sourceId` 幂等 upsert 节点和关系。
   - 初始化只新增或更新系统生成节点/关系，不删除用户手工维护的数据。
   - AI 第一版只读图谱，不直接写入节点和关系。
-  - 第一版不做业务表变更后的自动实时同步；由用户手动触发 `initialize` 进行重建/补齐。
+  - `initialize` 是全量初始化/补齐入口，主要用于开发、迁移和高级调试。
+  - Day 10 起新增目标级 `sync` 与 `integrity`：`sync` 负责把某个学习目标下的计划、任务、已确认薄弱点和资料补齐到图谱；`integrity` 负责解释当前目标图谱是否可被 AI Coach 使用。
+  - `plan_update` 建议被用户确认后，后端必须自动同步该目标的计划任务和资料图谱，避免“计划已创建但目标子图为空”的状态再次出现。
 
 ### 节点管理
 
@@ -1272,6 +1274,117 @@
   - 第一版只从 `learning_goal`、`public_skill`、`portfolio_project` 初始化为必选来源。
   - `learning_plan` / `learning_task` 仅初始化明显可映射的 `concept` / `resource` 候选，不强制全量转换。
 
+#### GET /api/private/learning/knowledge/integrity
+
+- **作用**：检查某个学习目标的知识图谱上下文是否完整，解释为什么 AI Coach 无法基于图谱回答差距、薄弱点、资料或 next path。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：query
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | goalId | int | 是 | 要检查的 `learning_goal.id` |
+- **成功响应 data**：
+  ```json
+  {
+    "goal": {
+      "id": 13,
+      "title": "秋招双线冲刺（互联网 + 央国企）",
+      "graphNodeId": 193
+    },
+    "summary": {
+      "nodeCount": 10,
+      "edgeCount": 9,
+      "repairableIssueCount": 2,
+      "blockingIssueCount": 0
+    },
+    "issues": [
+      {
+        "type": "task_resource_text_not_synced",
+        "severity": "warning",
+        "message": "任务描述中存在资料文本，但尚未同步为 resource 节点和 recommended_resource 关系",
+        "repairable": true,
+        "evidence": {
+          "goalId": 13,
+          "planId": 17,
+          "taskId": 61
+        }
+      }
+    ],
+    "suggestedAction": {
+      "type": "sync",
+      "endpoint": "/api/private/learning/knowledge/sync",
+      "body": {
+        "goalId": 13,
+        "scope": ["plans", "weaknesses", "resources"],
+        "dryRun": false
+      }
+    }
+  }
+  ```
+- **错误码**：`40001` 参数非法；`40100` / `40300` / `40400` 目标不存在或不属于当前 owner；`50000`。
+- **关联表**：`learning_goal`、`learning_plan`、`learning_task`、`knowledge_node`、`knowledge_edge`、`knowledge_suggestion`。
+- **备注**：
+  - 第一版 issue type 固定为：
+    - `goal_node_missing`：当前目标没有 `goal` 图谱节点。
+    - `goal_deleted_but_plan_active`：未软删除计划仍指向软删除目标。
+    - `plan_task_missing_supports_goal`：当前目标有计划任务，但缺少任务节点或 `supports_goal` 边。
+    - `accepted_weakness_missing_edge`：已确认 weakness 建议，但当前目标缺少 `has_weakness` 边。
+    - `accepted_resource_missing_edge`：已确认 resource 建议，但当前目标缺少 `recommended_resource` 边。
+    - `task_resource_text_not_synced`：任务描述存在明确资料文本，但没有 resource 节点或推荐资料边。
+    - `next_path_order_mismatch`：next path 顺序与计划时间线或任务 `sortOrder` 不一致。
+    - `orphan_goal_edges`：图谱边仍指向软删除或不存在目标节点。
+  - `severity` 枚举为 `error/warning/info`；`repairable=true` 表示可由 `sync` 自动修复。
+  - 该接口只读，不写任何表。
+
+#### POST /api/private/learning/knowledge/sync
+
+- **作用**：按目标幂等同步知识图谱，把当前目标相关的计划任务、已确认薄弱点和资料补齐到 `knowledge_node` / `knowledge_edge`。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | goalId | int | 是 | 要同步的 `learning_goal.id` |
+  | scope | string[] | 否 | `plans/weaknesses/resources` 的子集；默认全量 |
+  | dryRun | bool | 否 | 默认 `false`；为 `true` 时只返回预览，不写库 |
+- **成功响应 data**：
+  ```json
+  {
+    "goalId": 13,
+    "dryRun": false,
+    "nodeSummary": {
+      "created": 3,
+      "updated": 6,
+      "skipped": 4
+    },
+    "edgeSummary": {
+      "created": 4,
+      "updated": 7,
+      "skipped": 5
+    },
+    "issuesBefore": [
+      { "type": "task_resource_text_not_synced", "severity": "warning", "repairable": true }
+    ],
+    "issuesAfter": [],
+    "actions": [
+      {
+        "action": "create_node",
+        "nodeType": "resource",
+        "slug": "resource-task-61-a1b2c3d4",
+        "source": "learning_task_resource",
+        "sourceId": 61
+      }
+    ]
+  }
+  ```
+- **错误码**：`40001` 参数非法；`40100` / `40300` / `40400` 目标不存在或不属于当前 owner；`50000`。
+- **关联表**：`learning_goal`、`learning_plan`、`learning_task`、`knowledge_node`、`knowledge_edge`、`knowledge_suggestion`。
+- **备注**：
+  - 必须幂等：重复调用不得创建重复节点或重复边。
+  - `plans` scope：upsert 目标节点、计划任务节点，并补齐 `taskNode -> goalNode` 的 `supports_goal`。
+  - `resources` scope：从任务描述中明确的 `资料：` / `参考资料：` / `资源：` / `recommendedResources:` 片段提取资料，upsert `resource` 节点，并补齐 `taskNode -> resourceNode` 与 `resourceNode -> goalNode` 的 `recommended_resource`。
+  - `weaknesses` scope：只同步已确认的 weakness 建议或已存在且可归属当前目标的 weakness 节点，不从 `learning_profile.weaknessSummary` 文本直接猜测薄弱点。
+  - `dryRun=true` 时不得写库；`actions` 只作为调试预览。
+  - 对软删除目标返回 `40400`，不创建新图谱关系。
+
 #### GET /api/private/learning/knowledge/summary
 
 - **作用**：获取知识图谱整体摘要，供管理页概览和 Agent 工具读取。
@@ -1342,6 +1455,12 @@
         "nodeId": 102,
         "name": "Python",
         "nodeType": "skill",
+        "source": "learning_task",
+        "planId": 17,
+        "taskId": 61,
+        "planStartDate": "2026-07-01",
+        "taskSortOrder": 1,
+        "status": "pending",
         "reason": "该技能通过 supports_goal 直接支撑目标，且存在薄弱点关联",
         "relatedWeaknesses": ["后端 API 基础薄弱"],
         "recommendedResources": ["FastAPI 官方教程"]
@@ -1351,7 +1470,11 @@
   ```
 - **错误码**：`40100` / `40300` / `40400` / `50000`。
 - **关联表**：`learning_goal`、`knowledge_node`、`knowledge_edge`。
-- **备注**：第一版按 `next_step`、`has_weakness`、`recommended_resource`、`weight` 的简单规则排序，不做复杂图算法。
+- **备注**：
+  - Day 10 起，若 step 来源为 `learning_task` 同步节点，排序优先级为：未完成任务优先、当前日期所在计划或更早未完成计划优先、`learning_plan.start_date ASC`、`learning_task.sort_order ASC`、`learning_task.due_date ASC`、图谱边 `weight DESC`、节点 `importance DESC`、`node.id ASC`。
+  - 若节点不是由 `learning_task` 同步而来，则回退到原有图谱规则：`next_step`、`has_weakness`、`recommended_resource`、`weight`、`importance`。
+  - 响应中的 `source/planId/taskId/planStartDate/taskSortOrder/status` 用于让 AI Coach 解释排序依据；字段无法从 metadata 解析时可为 `null` 或省略。
+  - 不做复杂图算法。
 
 ### AI 上下文建议确认流
 
@@ -1523,7 +1646,8 @@
       "profileUpdates": [],
       "goal": null,
       "plan": null,
-      "tasks": []
+      "tasks": [],
+      "sync": null
     }
   }
   ```
@@ -1536,7 +1660,10 @@
   - 学习画像白名单字段为 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。未出现在 patch 中的字段保持不变。
   - `context_update` 的其他 target / updateType / 非白名单字段仍返回 `40001`，避免任意长期记忆或任意画像字段落库。
   - `goal_update` 只支持 `target=learning_goal` 且 `updateType=goal_update`；后端必须校验字段白名单和当前 owner 目标归属。若建议带 `goalId` 则更新已有目标，否则创建新目标。
-  - `plan_update` 只支持 `target=learning_plan` 且 `updateType=plan_update`；后端必须校验字段白名单、`goalId` 归属和任务字段。确认后创建或更新学习计划，并可创建关联任务。
+  - `plan_update` 只支持 `target=learning_plan` 且 `updateType=plan_update`；后端必须校验字段白名单、`goalId` 归属、目标未软删除和任务字段。确认后创建或更新学习计划，并可创建关联任务。
+  - `plan_update` 确认成功后必须同步当前目标图谱，至少执行 `plans` 与 `resources` scope，补齐任务节点、`supports_goal`、任务描述资料节点和 `recommended_resource` 边。
+  - `plan_update` 的 accept 响应中，`applied.sync` 应返回同步统计，结构与 `POST /api/private/learning/knowledge/sync` 的核心统计一致；非 `plan_update` 建议可返回 `null`。
+  - 推荐实现将 `plan_update` 写入与图谱同步放在同一事务内；若实现选择事务后同步，同步失败必须在 accept 响应中返回明确 `syncWarning`，并可被 `integrity` 检测出来，不能静默遗漏。
   - 前端展示类型文案：`goal_update` 为“更新学习目标”，`plan_update` 为“新增学习计划”，`context_update/profile_update` 为“更新学习画像”。
   - `edge` 第一版只允许连接当前 owner 已存在节点，不自动创建未知节点。
 
@@ -1570,3 +1697,4 @@
 | 2026-07-04 | 冻结 Stage 12 AI 上下文建议确认流接口：suggestions 查询/创建/接受/拒绝；确认 AI 只能创建 pending 建议，accept 后才写正式上下文 | Stage 12 Day 7 进入 Gate B |
 | 2026-07-05 | 补充 `context_update/profile_update` 契约：用户确认后仅允许 patch `learning_profile` 白名单字段，不支持任意长期记忆或任意字段写入 | Stage 12 Day 11 画像更新建议边界冻结 |
 | 2026-07-07 | 补充建议语义分流契约：新增 `goal_update` / `plan_update`，确认后分别写 `learning_goal` 与 `learning_plan` / `learning_task`，禁止将短期计划塞进 `learningPreference` | Stage 12 语义分流设计补充 |
+| 2026-07-10 | 冻结 Stage 12 Day 10 图谱同步与完整性检查接口：新增 `integrity` / `sync`，并明确 `plan_update.accept` 后自动同步当前目标图谱和 `next-path` 时间线排序规则 | 用户已补充薄弱点和资料，但当前目标子图仍缺少 `has_weakness` / `recommended_resource`，需要补齐业务真源到图谱上下文层的生命周期 |

@@ -529,6 +529,11 @@
 - **备注**：
   - `metadata` 可记录 `{ "source": "learning_goal", "sourceId": 1 }`、项目链接或资源链接，第一版不对 JSON 内容做强 schema。
   - AI 第一版只读此表，不直接写入节点。
+  - Day 10 图谱同步不新增表，继续使用 `metadata` 记录系统生成节点来源：
+    - 目标节点：`{ "source": "learning_goal", "sourceId": 13, "syncSource": "graph_sync" }`，slug 固定为 `goal-<goalId>`。
+    - 任务节点：`{ "source": "learning_task", "sourceId": 61, "goalId": 13, "planId": 17, "planStartDate": "2026-07-01", "planEndDate": "2026-07-31", "taskSortOrder": 1, "taskStatus": "pending", "syncSource": "graph_sync" }`，slug 固定为 `plan-task-<taskId>`。
+    - 任务资料节点：`{ "source": "learning_task_resource", "sourceId": 61, "goalId": 13, "planId": 17, "taskId": 61, "text": "Go 官方并发教程", "extractedFrom": "learning_task.description", "syncSource": "graph_sync" }`，slug 固定为 `resource-task-<taskId>-<hash>`。
+  - 从任务描述解析资料时必须有明确前缀，如 `资料：`、`参考资料：`、`资源：` 或 `recommendedResources:`；不得从普通描述中猜测资料节点。
 
 ### knowledge_edge
 
@@ -566,6 +571,11 @@
 - **备注**：
   - 第一版不建 DB 外键，沿用项目现有“应用层约束”策略，降低迁移成本。
   - 第一版目标子图最多查询一跳关系，二跳或复杂图算法后续再扩展。
+  - Day 10 图谱同步生成的关系必须在 `metadata` 中记录来源，便于幂等、诊断和 next-path 排序：
+    - 任务支撑目标：`taskNode -> goalNode`，`edge_type=supports_goal`，metadata 包含 `{ "source": "learning_task", "sourceId": 61, "goalId": 13, "planId": 17, "syncSource": "graph_sync" }`。
+    - 任务推荐资料：`taskNode -> resourceNode`，`edge_type=recommended_resource`，metadata 包含 `{ "source": "learning_task_resource", "sourceId": 61, "goalId": 13, "planId": 17, "taskId": 61, "syncSource": "graph_sync" }`。
+    - 目标推荐资料：`resourceNode -> goalNode`，`edge_type=recommended_resource`，metadata 包含 `{ "source": "learning_task_resource", "sourceId": 61, "goalId": 13, "planId": 17, "taskId": 61, "syncSource": "graph_sync" }`。
+    - 目标薄弱点：`weaknessNode -> goalNode`，`edge_type=has_weakness`，metadata 包含 `{ "source": "knowledge_suggestion" 或 "graph_sync", "sourceId": <suggestionId 或 nodeId>, "goalId": 13, "syncSource": "graph_sync" }`。
 
 ### knowledge_suggestion
 
@@ -632,3 +642,4 @@
 | 2026-07-04 | 冻结 `knowledge_suggestion` 待确认建议表；确认 AI 只能创建 pending 建议，用户确认后才写入正式上下文 | Stage 12 Day 7 建议确认流进入 Gate B |
 | 2026-07-05 | 补充 `context_update/profile_update` payload 约定：确认后只 patch `learning_profile` 已冻结字段，不引入新表或新字段 | Stage 12 Day 11 画像更新建议契约补充 |
 | 2026-07-07 | 补充建议语义分流：新增 `goal_update` / `plan_update` 建议类型，明确计划 > 目标 > 画像的分类优先级和写入边界 | Stage 12 语义分流设计补充 |
+| 2026-07-10 | 补充 Day 10 图谱同步 metadata 约定：不新增表，使用 `source/sourceId/goalId/planId/taskId/syncSource` 记录系统同步来源，并冻结任务资料节点 slug 与 `recommended_resource` 边来源字段 | 支撑 `integrity` / `sync` 幂等修复当前目标图谱缺口 |
