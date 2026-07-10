@@ -1188,6 +1188,1299 @@
 - [x] `pitfalls.md` 已补充 package-lock 冲突标记踩坑。
 - [x] 下一阶段范围已明确。
 
+## 2026-06-20（前端容器静态资源 404 修复）
+
+### 今日目标
+- 修复 Next.js 生产/容器运行时 `_next/static` chunk 请求 404 问题。
+
+### 今日完成
+- 定位到根目录 `Dockerfile` 使用 `.next/standalone` 作为运行产物，但 `next.config.js` 未开启 `output: 'standalone'`，导致构建输出与容器复制逻辑不一致。
+- 在 `next.config.js` 增加 `output: 'standalone'`，让 `npm run build` 生成 `.next/standalone/server.js`。
+- 清理旧 `.next` 后重新构建，避免 stale 构建产物导致 server chunk 路径混用。
+- 按 Dockerfile 的最终文件布局本地模拟 standalone 运行：复制 `.next/static` 到 `.next/standalone/.next/static`，复制 `public` 到 `.next/standalone/public`，再启动 `.next/standalone/server.js`。
+
+### 当前阻塞
+- 无。
+
+### 关键决策
+- 本轮只修复前端容器构建产物配置，不改页面、路由、后端或 Agent 接口。
+- PWA service worker 若仍缓存旧 chunk，需要在浏览器侧 unregister 或 hard reload；代码侧保持现有 PWA 策略不扩范围。
+
+### 验收结果
+- `npm run build` 通过，并生成 `.next/standalone/server.js`。
+- standalone 服务本地启动于 `http://127.0.0.1:3010`。
+- 以下资源均返回 `HTTP/1.1 200 OK`：`/`、`/_next/static/chunks/main-app-58e38afd48ba9c85.js`、`/_next/static/chunks/webpack-3de266a42b095cc0.js`、`/_next/static/chunks/app/layout-bca8e4e0c60d7c1e.js`、`/_next/static/chunks/app/page-432a4c94d92193ec.js`、`/_next/static/chunks/app/error-1e45ac7e427de801.js`、`/_next/static/chunks/app/global-error-d7ab79ce3fab68ac.js`、`/_next/static/chunks/app/not-found-f122fb0db664d88e.js`、`/_next/static/chunks/app/template-bd5bd088f8a362c8.js`、`/_next/static/css/ccc27cf150a61751.css`。
+
+### Gate E 状态
+- [x] Dockerfile 依赖的 standalone 产物已生成。
+- [x] 生产 standalone 服务可启动。
+- [x] 报错列表对应的 JS / CSS 静态资源不再返回 404。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] `pitfalls.md` 已补充 standalone 配置踩坑。
+
+## 2026-06-24（Stage 12 Day 1：知识图谱契约冻结）
+
+### 今日目标
+- 将 Stage 12 私有学习知识图谱切为当前阶段，并完成 schema / API 契约冻结。
+
+### 今日完成
+- `stage-plan.md` 当前阶段游标切换到 Stage 12，状态进入 `REQUIREMENT / CONTRACT`。
+- `state.json` 同步更新为 `currentStage=阶段 12 私有学习知识图谱（FB-9）`、`currentFsmState=contract`。
+- 在 `schema.md` 冻结 `knowledge_node` / `knowledge_edge` 两张表：
+  - 明确节点类型、关系类型、`slug` 幂等键、`metadata` 扩展字段。
+  - 明确继续用 MySQL 表结构表达图谱，不引入图数据库。
+- 在 `api-contract.md` 冻结知识图谱私有接口：
+  - 节点 CRUD
+  - 关系 CRUD
+  - `POST /api/private/learning/knowledge/initialize`
+  - `GET /api/private/learning/knowledge/summary`
+  - `GET /api/private/learning/knowledge/goals/:goalId/graph`
+  - `GET /api/private/learning/knowledge/goals/:goalId/next-path`
+- 明确 Stage 12 核心设计边界：
+  - `learning_goal` / `learning_plan` / `learning_task` / `learning_progress` / `public_skill` / `portfolio_project` 仍是业务真源。
+  - `knowledge_node` / `knowledge_edge` 只作为统一上下文层和关系层。
+  - 第一版通过手动 `initialize` 做幂等同步，不做实时自动同步。
+  - Agent 第一版只读图谱，不直接写入节点和关系。
+
+### 当前阻塞
+- 无。Day 1 契约冻结已完成，后续进入编码前仍需用户自行确认 Gate C 学习项。
+
+### 关键决策
+- 图谱是“统一上下文骨架”，不是替代业务表的第二套主数据。
+- 目标子图第一版只做一跳查询；路径推荐第一版只做规则排序。
+- 初始化来源以 `learning_goal`、`public_skill`、`portfolio_project` 为必选，`learning_plan` / `learning_task` 为候选补充来源。
+
+### 明日第一步
+- Day 2：新增 migration、model、repository、handler 和 router，先跑通节点/关系 CRUD 与 `initialize`。
+
+### Gate E 状态
+- [ ] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [ ] 节点 CRUD curl 全通。
+- [ ] 关系 CRUD curl 全通。
+- [ ] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [ ] summary / goal graph / next path 接口返回结构正确。
+- [x] （历史旧验收项，已被后续范围调整废弃）`/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入，并可维护节点和关系。
+- [x] （历史旧验收项，已被后续范围调整废弃）AI 使用预览能展示目标相关子图和推荐路径。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [ ] `go build ./...` 通过。
+- [ ] `npm run build` 通过。
+- [ ] agent-service 导入 / 启动验证通过。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`（如有）。
+- [x] 下一阶段范围已明确。
+
+## 2026-06-24（Stage 12 Day 3：知识图谱前端管理页）
+
+### 今日目标
+- 落地 `/admin/learning/knowledge-graph` 前端管理页，接通 Stage 12 私有 API，并完成前端构建与最小路由验收。
+
+### 今日完成
+- 新增 `app/admin/learning/knowledge-graph/page.tsx`：
+  - 顶部概览卡片（节点数、关系数、目标数、薄弱点数、资料数、目标已关联数）
+  - 节点管理 Tab（Table + 新增/编辑/删除 Modal）
+  - 关系管理 Tab（Table + 新增/编辑/删除 Modal）
+  - 初始化 Tab（来源选择、overwrite 开关、最近一次初始化结果）
+  - AI 使用预览 Tab（目标子图 + 推荐路径）
+- 更新 `lib/api/private.ts`：
+  - 新增知识图谱类型定义
+  - 新增节点/关系 CRUD、`initialize`、`summary`、`goal graph`、`next-path` 私有 API client
+- 更新 `app/admin/layout.tsx`，在“学习工作台”菜单分组下新增 `知识图谱` 入口。
+- 静态验证通过：
+  - `npm run type-check`
+  - `npm run build`
+- 最小路由验收：
+  - 未登录访问 `/admin/learning/knowledge-graph` 返回 `307` 跳转 `/admin/login`
+  - 携带 `admin-token` cookie 请求页面 HTML，可命中 `知识图谱`、`节点数`、`目标相关子图`、`推荐路径` 等关键文案
+
+### 当前阻塞
+- 缺少可用浏览器自动化工具，本轮仅完成最小路由/HTML 级验收，仍需你在浏览器里手动确认表格加载、初始化按钮、预览区和 CRUD 交互。
+- `seed_006_knowledge_graph.sql` 在本机 MySQL 9 环境下仍存在“执行返回 0 但未实际写入行”的差异，当前前端联调依赖的是通过 `initialize` 生成的图谱数据，而不是该 seed 文件。
+
+### 关键决策
+- 前端知识图谱页复用现有 `admin/learning` 管理风格，不单独引入新的后台布局或全局 store。
+- AI 使用预览页直接消费 `goal graph` 和 `next-path` 接口，不在前端重复拼装图谱关系。
+
+### 明日第一步
+- Day 4：如果继续，先做你手动浏览器验收中暴露的问题修复；否则进入 Stage 12 Day 5 Agent 接入前的前端收口。
+
+### Gate E 状态
+- [x] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [x] 节点 CRUD curl 全通。
+- [x] 关系 CRUD curl 全通。
+- [x] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [x] summary / goal graph / next path 接口返回结构正确。
+- [x] （历史旧验收项，已被后续范围调整废弃）`/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入，并可维护节点和关系。
+- [x] （历史旧验收项，已被后续范围调整废弃）AI 使用预览能展示目标相关子图和推荐路径。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [x] `go build ./...` 通过。
+- [x] `npm run build` 通过。
+- [ ] agent-service 导入 / 启动验证通过。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`（如有）。
+- [x] 下一阶段范围已明确。
+
+## 2026-06-24（Stage 12 Day 2：知识图谱后端闭环）
+
+### 今日目标
+- 落地知识图谱后端：migration、model、repository、handler、router，并完成核心 curl 验收。
+
+### 今日完成
+- 新增知识图谱后端文件：
+  - `backend/internal/model/knowledge_node.go`
+  - `backend/internal/model/knowledge_edge.go`
+  - `backend/internal/repository/knowledge_node.go`
+  - `backend/internal/repository/knowledge_edge.go`
+  - `backend/internal/repository/knowledge_bootstrap.go`
+  - `backend/internal/handler/knowledge_graph.go`
+  - `backend/migrations/20260624120000_knowledge_graph.sql`
+  - `backend/migrations/seed_006_knowledge_graph.sql`
+- 更新 `backend/internal/router/router.go`，注册 Stage 12 私有接口：
+  - 节点 CRUD
+  - 关系 CRUD
+  - `initialize`
+  - `summary`
+  - `goal graph`
+  - `next-path`
+- 更新 `backend/docs/api.md`，补充知识图谱接口说明和 curl 示例。
+- 初始化逻辑按 Day 1 冻结的边界实现：
+  - `learning_goal`、`public_skill`、`portfolio_project`、`learning_plan` / `learning_task` 可作为来源
+  - `goal graph` 第一版只读一跳
+  - 去掉过宽的 skill/project 推断边，避免一次初始化生成大量噪音关系
+  - `goal graph` / `next-path` 改为按 `metadata.source=learning_goal` + `sourceId` 关联图谱目标节点，而不是只依赖 slug 猜测
+
+### 当前阻塞
+- `seed_006_knowledge_graph.sql` 在本机 MySQL 9 环境下执行返回 0，但未实际写入行；为完成 Day 2 API 验收，临时通过等价 SQL 直接灌入验证数据。seed 文件仍需在后续单独补查执行差异。
+
+### 关键决策
+- `initialize` 第一版只生成“确定关系”：
+  - goal 节点来自 `learning_goal`
+  - task 节点来自 `learning_task`
+  - task -> goal 用 `supports_goal`
+  - 不自动推断 skill -> goal、project -> skill，避免图谱关系膨胀失真
+- `goal graph` 与 `next-path` 以业务 `goalId` 反查图谱节点的 `metadata.sourceId`，保持业务真源和图谱层解耦。
+
+### 验收结果
+- `go build ./...` 通过。
+- 本机 `go run ./cmd/server` 启动成功。
+- 知识图谱核心接口 curl 验收通过：
+  - 无 token 访问节点列表返回 `40100`
+  - 节点列表查询返回 200
+  - 节点新增 / 更新 / 删除返回 200
+  - 关系新增 / 更新 / 删除返回 200
+  - `POST /api/private/learning/knowledge/initialize` 返回 200，`nodeSummary.created=52`、`edgeSummary.created=14`
+  - `GET /api/private/learning/knowledge/summary` 返回 200，`nodeCount=52`、`edgeCount=14`
+  - `GET /api/private/learning/knowledge/goals/6/graph` 返回 200
+  - `GET /api/private/learning/knowledge/goals/6/next-path` 返回 200
+
+### 明日第一步
+- Day 3：前端知识图谱管理页，消费已落地的私有接口，并补初始化/预览操作。
+
+### Gate E 状态
+- [x] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [x] 节点 CRUD curl 全通。
+- [x] 关系 CRUD curl 全通。
+- [x] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [x] summary / goal graph / next path 接口返回结构正确。
+- [x] （历史旧验收项，已被后续范围调整废弃）`/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入，并可维护节点和关系。
+- [x] （历史旧验收项，已被后续范围调整废弃）AI 使用预览能展示目标相关子图和推荐路径。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [x] `go build ./...` 通过。
+- [ ] `npm run build` 通过。
+- [ ] agent-service 导入 / 启动验证通过。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`（如有）。
+- [x] 下一阶段范围已明确。
+
+## 2026-07-01（Stage 12 Day 4：Agent 图谱只读接入）
+
+### 今日目标
+- 将私有学习知识图谱接入 Python Agent 的只读工具、计划生成上下文和聊天提示词，先完成静态闭环。
+
+### 今日完成
+- 新增 Agent 只读图谱工具：
+  - `get_knowledge_graph_summary`
+  - `get_goal_related_graph`
+  - `suggest_next_learning_path`
+- 新增 `collect_goal_knowledge_context(goal_id)`，供非流式计划生成接口压缩读取 summary、goal graph 和 next path，避免把完整图谱无控制塞入 prompt。
+- `diagnose_current_state` 增加 `knowledgeSummary`，并在诊断指引中要求涉及目标差距、薄弱点、项目证明和下一步路径时优先读取目标相关图谱。
+- `POST /generate/plan` 的 prompt 增加“目标相关知识图谱”上下文，要求计划描述和任务描述体现图谱依据；图谱缺失时要求说明依据不足。
+- Learning Coach 系统提示词补充图谱使用原则：
+  - 目标差距 / 薄弱点 / 项目证明 / 学习路径 / 下一步建议优先调用目标相关图谱或 next path。
+  - 不允许在图谱缺失时补造依据。
+
+### 当前阻塞
+- 本轮只完成静态接入验证，尚未跑真实 LLM 计划生成和聊天端到端验收。
+- 前端 `/admin/learning/knowledge-graph` 浏览器交互验收仍待用户确认。
+- `seed_006_knowledge_graph.sql` 在本机 MySQL 9 下“执行返回 0 但未实际写入行”的差异仍待单独排查。
+
+### 关键决策
+- Agent 第一版严格只读图谱，不新增任何写图谱工具，符合 Stage 12 的 AI 权限边界。
+- 计划生成读取压缩后的目标相关上下文，而不是直接读取全量节点/关系，控制 prompt 体积和噪音。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/tools/learning.py agent-service/app/api/generate.py agent-service/app/agents/learning_coach.py` 通过。
+- `python3 -c "import sys; sys.path.insert(0, 'agent-service'); from app.tools.learning import READ_TOOLS, ALL_TOOLS; print([tool.name for tool in READ_TOOLS]); print(len(ALL_TOOLS))"` 通过，`READ_TOOLS` 包含 3 个新增图谱工具，`ALL_TOOLS` 数量为 11。
+- `python3 -c "import sys; sys.path.insert(0, 'agent-service'); import app.main; print('agent-service import ok')"` 通过。
+
+### 明日第一步
+- 先做真实端到端验收：用可用 token 触发 `POST /generate/plan` 和 `/api/chat`，确认计划生成与聊天回答确实引用图谱依据；如果后端或 LLM 环境不可用，记录具体阻塞。
+
+### Gate E 状态
+- [x] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [x] 节点 CRUD curl 全通。
+- [x] 关系 CRUD curl 全通。
+- [x] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [x] summary / goal graph / next path 接口返回结构正确。
+- [x] （历史旧验收项，已被后续范围调整废弃）`/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入，并可维护节点和关系。
+- [x] （历史旧验收项，已被后续范围调整废弃）AI 使用预览能展示目标相关子图和推荐路径。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。（代码已接入，待真实 LLM 验收）
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。（工具与 prompt 已接入，待真实 LLM 验收）
+- [x] `go build ./...` 通过。
+- [x] `npm run build` 通过。
+- [x] agent-service 导入 / 启动验证通过。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`（本轮暂无新增可复用踩坑）。
+- [x] 下一阶段范围已明确。
+
+## 2026-07-01（Stage 12 Day 5：Agent 图谱端到端验收）
+
+### 今日目标
+- 真实启动 Go 后端和 Python agent-service，验证 AI Coach 计划生成和聊天会读取目标相关知识图谱，并在输出中体现图谱依据。
+
+### 今日完成
+- 启动 Go 后端 `go run ./cmd/server`，确认 `GET /api/health` 返回 200。
+- 启动 Python agent-service，确认 `GET /health` 返回 200。
+- 发现当前 `learning_goal` 真源为空，但 `knowledge_node` 仍残留旧 `goal-6` / `goal-7` 节点；`goal graph` 会因真源不存在返回 `40400`。
+- 通过正式 API 创建临时目标 `id=8`、执行 `knowledge initialize`，再创建临时概念节点 `id=184` 和 `supports_goal` 关系 `id=438`，形成最小可读目标子图。
+- 计划生成端到端验收通过：
+  - `POST http://127.0.0.1:8000/api/generate/plan`
+  - 请求 `goalId=8`
+  - 返回计划标题 `Graph-RAG 验收概念学习与验证计划`
+  - 计划描述明确引用 `Graph-RAG 验收概念`、`supports_goal` 和缺失的推荐资源 / 薄弱点信号。
+- 聊天 SSE 端到端验收通过：
+  - `POST http://127.0.0.1:8000/api/chat`
+  - SSE tool_call 包含 `get_goal_related_graph(goal_id=8)` 和 `suggest_next_learning_path(goal_id=8)`
+  - tool_result 返回 `Graph-RAG 验收概念` 节点、`supports_goal` 边、`missingSignals`
+  - 最终回答明确分析目标差距、薄弱点、项目证明和下一步学习建议，并引用图谱依据。
+- 验收后清理临时数据：
+  - 删除临时 conversation `18`
+  - 删除临时 goal node `183`
+  - 删除临时 concept node `184`
+  - 删除临时 learning goal `8`
+  - 复查 `GET /api/private/learning/goals` 返回 `[]`
+  - 复查 `knowledge/nodes?keyword=验收` 返回 `[]`
+
+### 当前阻塞
+- `/admin/learning/knowledge-graph` 浏览器交互验收仍待用户确认。
+- `seed_006_knowledge_graph.sql` 在本机 MySQL 9 下“执行返回 0 但未实际写入行”的差异仍待单独排查。
+- `stage-plan.md` 的 Stage 12 Gate C/D/E/F 勾选仍未同步；Gate C 需要用户自行确认。
+
+### 关键决策
+- Agent 端到端验收使用正式 API 创建和清理临时数据，不直接改 DB，避免绕过 handler/repository 行为。
+- 记录图谱上下文层与业务真源漂移为可复用踩坑：`summary.goalCount` 不能等同于可访问的学习目标数量。
+
+### 验收结果
+- `GET /api/health` 通过。
+- `GET /health` 通过。
+- `POST /api/generate/plan` 返回 200，计划内容引用目标相关图谱依据。
+- `POST /api/chat` 返回 SSE，包含图谱工具调用、图谱工具结果和最终图谱依据回答。
+- 临时验收数据已通过 API 清理完成。
+
+### 明日第一步
+- 做前端知识图谱页面的浏览器交互验收：菜单进入、节点/关系 CRUD、初始化按钮、AI 使用预览区。
+
+### Gate E 状态
+- [x] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [x] 节点 CRUD curl 全通。
+- [x] 关系 CRUD curl 全通。
+- [x] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [x] summary / goal graph / next path 接口返回结构正确。
+- [x] （历史旧验收项，已被后续范围调整废弃）`/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入，并可维护节点和关系。
+- [x] （历史旧验收项，已被后续范围调整废弃）AI 使用预览能展示目标相关子图和推荐路径。
+- [x] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [x] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [x] `go build ./...` 通过。
+- [x] `npm run build` 通过。
+- [x] agent-service 导入 / 启动验证通过。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`。
+
+## 2026-07-04（Stage 12 Day 6：AI 教练上下文用户侧重构）
+
+### 今日目标
+- 根据用户验收反馈，把 `/admin/learning/knowledge-graph` 从“内部图谱管理页”重构为用户可理解的“AI 教练上下文”页面。
+
+### 今日完成
+- 将学习工作台菜单入口从“知识图谱”改为“AI 教练上下文”。
+- 重构 `/admin/learning/knowledge-graph` 首屏信息架构：
+  - 优先展示 AI 已掌握的目标、技能背景、项目证据、卡点与资料覆盖情况。
+  - 按当前学习目标展示“技能背景 / 项目证据 / 卡点 / 学习资料”四类上下文。
+  - 将 `recommended_resource`、`has_weakness` 等内部缺失信号翻译为用户可理解的自然语言。
+  - 将“目标尚未关联图谱节点”等后端错误翻译为“AI 还没有把这个目标和学习背景关联起来，请同步现有学习数据”。
+- 保留原节点/关系 CRUD 和同步能力，但下沉到“高级管理”，面向维护和排错，不作为用户主体验。
+
+### 当前阻塞
+- 浏览器自动化登录验收过程中工具超时重置；已用 `npm run type-check` 与静态文案扫描完成代码级验收，仍需要用户在浏览器里做最终交互验收。
+
+### 关键决策
+- 后端 `knowledge_node` / `knowledge_edge` 和 Agent 只读图谱工具不改；图谱仍是 AI Coach 的内部上下文层。
+- 用户侧不要求理解 node / edge / edgeType；页面主文案围绕“AI 已知道什么、还缺什么、会如何使用”组织。
+
+### 验收结果
+- `npm run type-check` 通过。
+- 静态扫描确认菜单和页面主标题已出现“AI 教练上下文”。
+- 静态扫描确认 `recommended_resource` / `has_weakness` 只保留在代码枚举和翻译函数中，不作为主页面缺失信号原样展示。
+
+### 明日第一步
+- 用户浏览器验收：登录后台，进入“学习工作台 / AI 教练上下文”，确认首屏是否能理解，并检查“同步现有学习数据”和高级管理区是否符合预期。
+
+### Gate E 状态
+- [x] `/admin/learning/knowledge-graph` 页面可在学习工作台菜单进入的前端入口已改为“AI 教练上下文”。
+- [x] AI 使用预览从内部图谱术语改为用户可读的上下文预览。
+- [ ] 浏览器交互验收待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`。
+
+## 2026-07-04（Stage 12 Day 6：AI 上下文写入确认流设计同步）
+
+### 今日目标
+- 将用户确认的 A 方案写入总 SDD 和 Stage 12 设计：AI 只能提出上下文建议，不能绕过用户确认直接写正式上下文。
+
+### 今日完成
+- 更新总设计文档 `tech_design/ai-learning-platform/SDD-AI学习规划与成长记录平台.md`：
+  - 在 AI Agent 持久化接口处明确 AI 建议只能保存待确认建议。
+  - 新增 `knowledge_node` / `knowledge_edge` / `knowledge_suggestion` 的总设计说明。
+  - 在 Agent 工作流中加入“生成待确认上下文建议 → 用户确认 / 编辑后确认 / 忽略 → 写入或拒绝”分支。
+  - 新增“AI 教练上下文写入确认流”规则。
+- 更新 Stage 12 专项设计 `docs/superpowers/specs/2026-06-15-learning-knowledge-graph-design.md`：
+  - 明确用户侧入口是“AI 教练上下文”，图谱节点和关系是内部实现细节。
+  - 新增 `knowledge_suggestion` 下一步扩展设计。
+  - 明确 AI Coach 缺少资料或卡点时，应通过对话提出待确认建议，而不是要求用户手动补图谱字段。
+- 更新 `docs/dev-harness/stage-plan.md`：
+  - 同步 Stage 12 目标、范围、Gate A/B/D/E 和节奏建议。
+  - 明确建议确认流进入实现前必须先冻结 `knowledge_suggestion` schema 与 API 契约。
+- 更新 `docs/dev-harness/pitfalls.md`，记录“AI 上下文写入不能绕过用户确认”。
+
+### 当前阻塞
+- 无。实现建议确认流前仍需先冻结 `knowledge_suggestion` 表结构和 API 契约。
+
+### 关键决策
+- 用户已确认采用 A 方案：每一次 AI 生成的上下文写入都必须经用户确认。
+- AI Coach 不直接写 `knowledge_node` / `knowledge_edge`；最多写 `pending` 状态的建议。
+- 用户确认后由 Go 后端把建议转换为正式上下文；用户忽略的建议需要保留状态，避免重复推荐。
+
+### 验收结果
+- 文档静态检查通过：总 SDD、Stage 12 设计和阶段计划均包含“AI 教练上下文 / 待确认建议 / 用户确认写入”规则。
+
+### 明日第一步
+- 如进入实现，先补齐 `docs/dev-harness/schema.md` 与 `docs/dev-harness/api-contract.md` 中的 `knowledge_suggestion` 契约，再开发后端和前端建议卡片。
+
+### Gate E 状态
+- [x] Stage 12 用户侧设计已从“知识图谱管理”同步为“AI 教练上下文”。
+- [x] AI 上下文写入确认流已写入总 SDD 和 Stage 12 专项设计。
+- [ ] `knowledge_suggestion` 契约尚未冻结，待下一闭环。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`。
+
+## 2026-07-04（Stage 12 Day 7：AI 建议确认流契约冻结）
+
+### 今日目标
+- 冻结 `knowledge_suggestion` 表结构和 AI 上下文建议确认流 API 契约，为后续实现做准备。
+
+### 今日完成
+- 更新 `docs/dev-harness/schema.md`：
+  - 冻结 `knowledge_suggestion` 表 DDL。
+  - 明确建议类型：`weakness` / `resource` / `context_update` / `edge`。
+  - 明确状态：`pending` / `accepted` / `rejected` / `expired`。
+  - 增加 `dedupe_key`，由服务端根据 `owner_id + goal_id + suggestion_type + payload` 规范化计算，避免重复建议。
+  - 明确 AI 只能创建 `pending` 建议，不能直接写 `knowledge_node` / `knowledge_edge`。
+- 更新 `docs/dev-harness/api-contract.md`：
+  - 冻结 `GET /api/private/learning/knowledge/suggestions`。
+  - 冻结 `POST /api/private/learning/knowledge/suggestions`。
+  - 冻结 `POST /api/private/learning/knowledge/suggestions/:id/accept`。
+  - 冻结 `POST /api/private/learning/knowledge/suggestions/:id/reject`。
+  - 明确 accept 必须由 Go 后端在事务中把 pending 建议转换为正式上下文。
+  - 明确 reject 只标记状态，不删除记录，不写正式上下文。
+- 更新 `docs/dev-harness/stage-plan.md`：
+  - 将 `knowledge_suggestion` schema/API 契约冻结写入 Stage 12 Gate B。
+  - 将 Day 8 标记为后续实现闭环，需用户确认后再进入。
+
+### 当前阻塞
+- 无。后续如果进入实现，需要先确认 Gate C 学习项，再写 migration/model/repository/handler/前端/Agent 工具。
+
+### 关键决策
+- `knowledge_suggestion` 是 AI 推断草稿，不是已确认事实。
+- 创建建议接口只产生 `pending`，不写正式图谱。
+- `accept` 是唯一允许把建议写入正式上下文的入口。
+- `context_update` 第一版只允许创建和拒绝建议，accept 暂不转换；后续明确长期记忆或画像写入边界后再开放。
+- `reject` 需要保留记录，避免同一建议反复出现。
+
+### 验收结果
+- 契约文档已包含 `knowledge_suggestion` DDL。
+- API 契约已包含 suggestions 查询、创建、接受、拒绝四个接口。
+
+### 明日第一步
+- 若继续实现 Day 8：先确认 Gate C，再新增 migration/model/repository/handler/router，之后接 Agent `propose_context_suggestion` 和前端建议卡片。
+
+### Gate E 状态
+- [x] `knowledge_suggestion` schema 契约已冻结。
+- [x] suggestions 查询/创建/接受/拒绝 API 契约已冻结。
+- [ ] migration / model / handler 尚未实现，待下一闭环。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑无需新增；沿用“AI 上下文写入不能绕过用户确认”。
+- [x] 下一阶段范围已明确。
+
+## 2026-07-04（Stage 12 Day 8：AI 建议确认流实现）
+
+### 今日目标
+- 实现 AI 教练上下文待确认建议闭环：AI 只能创建 pending 建议，用户确认后才写入正式上下文。
+
+### 今日完成
+- 新增 `knowledge_suggestion` migration、GORM model 和 repository。
+- 扩展知识图谱 handler/router，新增 suggestions 查询、创建、确认、忽略四个接口。
+- `accept` 走后端事务：
+  - `weakness` / `resource` 转换为正式上下文节点，并关联到学习目标。
+  - `edge` 只连接当前 owner 已存在节点。
+  - `context_update` 第一版返回 `40001`，等待长期记忆/画像写入边界冻结。
+- 前端 `lib/api/private.ts` 增加 suggestions typed client。
+- `/admin/learning/knowledge-graph` 增加“待确认建议”卡片，用户可确认写入或忽略建议。
+- Agent 增加 `propose_context_suggestion` 工具，只创建 pending 建议，不写正式上下文。
+- Learning Coach prompt 改为对话式补充上下文：缺资料/卡点时追问或创建待确认建议，不要求用户理解图谱节点/关系。
+- `backend/docs/api.md` 补充 suggestions 四个接口说明。
+
+### 当前阻塞
+- 浏览器交互验收待用户在前端页面确认。
+
+### 关键决策
+- `propose_context_suggestion` 归入写工具，因为它会落库 pending 记录；但它不代表正式上下文已经写入。
+- 用户自然语言确认关键词扩展为“记下来 / 写入上下文 / 保存到上下文 / 补充背景 / 确认”等，用于开放 pending 建议创建。
+- 后端 accept 是唯一把 AI 建议转换为正式上下文的路径。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-go-cache go build ./...` 通过。
+- `npm run type-check` 通过。
+- `npm run build` 通过；存在既有 lint/metadata warning，不阻断构建。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/tools/learning.py agent-service/app/agents/learning_coach.py agent-service/app/api/chat.py` 通过。
+- `npm run harness:check` 通过，0 error；Gate warning 已随本日志与 stage-plan 更新收敛。
+- `knowledge_suggestion` migration 已执行成功，`DESCRIBE knowledge_suggestion` 可看到冻结字段。
+- 后端已启动在 `http://localhost:8080`，`GET /api/health` 返回 `{"status":"ok"}`。
+- suggestions curl 验收通过：
+  - 创建 weakness pending 建议成功。
+  - 重复创建相同建议返回 `40001` / `相同建议已存在`。
+  - pending 查询返回刚创建的建议。
+  - accept 后生成 `weakness` 节点和 `has_weakness` 关联，目标子图可读到该卡点。
+  - 创建 resource pending 建议成功，reject 后状态为 `rejected`，未写正式上下文。
+  - 创建 `context_update` 成功，但 accept 返回 `40001`，符合第一版写入边界。
+- 前端已启动在 `http://localhost:3000`；`/admin/learning/knowledge-graph` 未登录时 307 跳转 `/admin/login`，符合后台鉴权预期。
+
+### 明日第一步
+- 用户浏览器验收：登录后台后进入 `学习工作台 / AI 教练上下文`，确认待确认建议卡片、确认写入和忽略行为符合预期。
+
+### Gate E 状态
+- [x] AI 从对话中推断出的卡点、资料或背景补充不直接写入正式图谱；实现为 pending 建议 + 用户确认。
+- [x] `/admin/learning/knowledge-graph` 页面新增待确认建议处理入口。
+- [x] `knowledge_suggestion` migration 已在本地开发库执行成功。
+- [x] suggestions 创建 / 去重 / 查询 / accept / reject / context_update 禁止 accept 的 curl 验收通过。
+- [x] `go build ./...` 通过。
+- [x] `npm run build` 通过。
+- [x] agent-service 导入 / 语法验证通过。
+- [ ] 浏览器页面交互验收待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑无需新增；沿用“AI 上下文写入不能绕过用户确认”。
+- [x] 下一步验收范围已明确。
+
+## 2026-07-04（Stage 12 Day 9：上下文入口产品化调整）
+
+### 今日目标
+- 根据用户验收反馈，把知识图谱从普通用户主界面中移走，让待确认建议回到 AI 教练聊天页处理。
+
+### 今日完成
+- 从后台学习工作台菜单移除 `AI 教练上下文` 入口。
+- 保留 `/admin/learning/knowledge-graph` 路由作为高级/调试入口，不删除已有后端和页面能力。
+- 在 `/admin/learning/chat` 中新增待确认建议卡片：
+  - 展示 AI 想记下的卡点、资料、背景或关联。
+  - 支持“确认记下”和“忽略”。
+  - `context_update` 继续禁用确认，只允许忽略，避免长期记忆/画像边界未冻结时误写入。
+- 发送消息完成后刷新待确认建议，让 AI 在对话中创建的 pending 建议能回到聊天页处理。
+- 更新 Stage 12 专项设计、总 SDD 和 stage-plan，明确知识图谱是 AI 内部上下文层，普通用户入口是 AI 教练聊天页。
+
+### 当前阻塞
+- 浏览器交互验收待用户确认：聊天页建议卡片是否比独立上下文页更符合预期。
+
+### 关键决策
+- 知识图谱不是用户功能；它服务 AI 教练获取和综合上下文。
+- 用户只需要在聊天页确认“AI 想记下什么”，不需要进入独立页面管理图谱。
+- 高级图谱页面保留给开发、排错和 owner 维护，不在普通导航中出现。
+
+### 验收结果
+- `npm run type-check` 通过。
+- 静态扫描确认 `app/admin/layout.tsx` 和 `app/admin/learning/chat/page.tsx` 不再出现 `AI 教练上下文` / `knowledge-graph` 导航文案。
+- `npm run build` 通过；存在既有 lint/metadata warning，不阻断构建。
+- `curl -I http://localhost:3000/admin/learning/chat` 返回 307 跳转 `/admin/login`，符合后台鉴权预期。
+
+### 明日第一步
+- 浏览器验证：
+  - 学习工作台菜单只显示 `概览 / 学习目标 / 学习计划 / AI 教练`。
+  - AI 教练聊天页能显示待确认建议并支持确认/忽略。
+
+### Gate E 状态
+- [x] 普通用户主导航不再暴露独立 `AI 教练上下文` 页面。
+- [x] 待确认建议迁入 AI 教练聊天页处理。
+- [x] 用户侧不需要理解图谱、节点、关系。
+- [x] `npm run build` 通过。
+- [ ] 浏览器页面交互验收待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑无需新增；沿用“内部图谱术语泄漏到用户侧”。
+- [x] 下一步验收范围已明确。
+
+## 2026-07-04（Stage 12 Day 10：聊天页建议卡片与薄上下文工具）
+
+### 今日目标
+- 降低知识图谱用户侧复杂度：建议卡片跟随 AI 回复展示，同时用薄的 `get_coach_context` 收敛 AI 教练上下文读取。
+
+### 今日完成
+- `/admin/learning/chat` 不再在对话顶部展示待确认建议队列。
+- 待确认建议改为跟随最近一条 AI 回复展示，保留“确认记下 / 忽略”和 `context_update` 禁止确认的边界。
+- Agent 新增 `get_coach_context(goal_id=0)` 只读工具：
+  - 复用现有学习画像、目标、计划、任务、进度、技能读取逻辑。
+  - 自动补充知识图谱摘要、目标相关子图、下一步路径和待确认建议摘要。
+  - 不新增后端接口、不新增表、不替代业务真源。
+- `diagnose_current_state` 复用同一个内部聚合函数，避免两套上下文逻辑漂移。
+- Learning Coach prompt 改为优先调用 `get_coach_context`，需要明细时再调用具体工具。
+- 同步 Stage 12 专项设计、总 SDD 和 stage-plan。
+
+### 当前阻塞
+- 浏览器交互验收待用户确认：建议卡片在回复下方的视觉和交互是否自然。
+
+### 关键决策
+- 知识图谱继续保留为内部关系索引，不升级为用户功能，也不升级为新的上下文真源表。
+- `get_coach_context` 是薄统一层，目标是减少 AI 分散读取，而不是建立复杂上下文中心。
+
+### 验收结果
+- `npm run type-check` 通过。
+- `npm run build` 通过；仍有既有 `<img>`、React Hook dependency、metadata `themeColor` warning，不是本轮新增。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/tools/learning.py agent-service/app/agents/learning_coach.py agent-service/app/api/chat.py` 通过。
+- 工具注册检查通过：`READ_TOOLS` 包含 `get_coach_context`，`ALL_TOOLS` 数量为 13。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍是阶段性 partial warning。
+- 前端已启动在 `http://localhost:3000`；`/admin/learning/chat` 未登录返回 307 到 `/admin/login`。
+- Agent `/health` 返回 ok。
+- Go 后端 `/api/health` 返回 ok。
+
+### Gate E 状态
+- [x] 待确认建议从聊天顶部队列调整为跟随最近 AI 回复展示。
+- [x] Agent 提供薄的 `get_coach_context` 统一上下文工具。
+- [x] `npm run build` 通过。
+- [x] agent-service 导入 / 语法验证通过。
+- [ ] 浏览器页面交互验收待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑无需新增。
+- [x] 下一步验收范围已明确。
+
+## 2026-07-04（Stage 12 Day 9 补充：上下文入口文案收口）
+
+### 今日目标
+- 继续收口“AI 教练上下文”在用户侧的暴露，避免 Agent 或高级直达页把内部上下文层讲成普通用户功能。
+
+### 今日完成
+- Learning Coach prompt 不再提示用户去“AI 教练上下文页面”确认，改为在 AI 教练聊天页的待确认卡片中确认。
+- Learning Coach prompt 中去掉面向用户可能复述的 `recommended_resource` / `has_weakness` 术语，改为“可参考资料 / 具体卡点”。
+- `/admin/learning/knowledge-graph` 直达页标题从“AI 教练上下文”改为“高级上下文调试”，说明其仅用于开发、排错和高级维护。
+- 高级页里若直接访问，关键提示改为“AI 可参考的背景”，日常入口仍指向 AI 教练聊天页。
+
+### 当前阻塞
+- 浏览器交互验收待用户确认：聊天页建议卡片是否符合预期；高级调试页是否不再像普通用户功能。
+
+### 关键决策
+- “AI 教练上下文”不再作为用户侧页面概念使用。
+- 用户侧只保留“AI 想记下什么 / 为什么 / 是否确认”的对话式确认体验。
+
+### 验收结果
+- `npm run type-check` 通过。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/agents/learning_coach.py agent-service/app/tools/learning.py agent-service/app/api/chat.py` 通过。
+- `npm run build` 通过；仍有既有 `<img>`、React Hook dependency、metadata `themeColor` warning，不是本轮新增。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍是阶段性 partial warning。
+- `curl -I http://localhost:3000/admin/learning/chat` 返回 307 到 `/admin/login`，符合后台鉴权预期。
+- `curl -s http://localhost:8080/api/health` 返回 `{"status":"ok"}`。
+- 静态扫描确认 `app/admin/layout.tsx` 和 `app/admin/learning/chat/page.tsx` 不包含 `AI 教练上下文` / `knowledge-graph` 导航入口文案。
+
+### Gate E 状态
+- [x] 普通用户主导航不再暴露独立 `AI 教练上下文` 页面。
+- [x] 待确认建议迁入 AI 教练聊天页处理。
+- [x] Agent 回复引导用户在 AI 教练聊天页待确认卡片中确认，不再引导到独立上下文页。
+- [x] 高级直达页已改为调试/维护语义。
+- [ ] 浏览器页面交互验收待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑无需新增；沿用“内部图谱术语泄漏到用户侧”。
+- [x] 下一步验收范围已明确。
+
+## 2026-07-05（Stage 12 Day 11：画像更新建议契约补充）
+
+### 今日目标
+- 回应用户关于“画像字段固定，为什么 `context_update` 还只能忽略”的疑问，补齐 AI 通过对话提出画像更新建议、用户确认后写入学习画像的总设计和契约边界。
+
+### 今日完成
+- 更新总 SDD，明确 `context_update` 第一版不是任意长期记忆，而是只支持 `learning_profile` 的 `profile_update`。
+- 更新 Stage 12 专项设计，补充画像更新建议 payload、白名单字段和确认后 merge 规则。
+- 更新 `api-contract.md`：
+  - `POST suggestions` 增加 `context_update/profile_update` payload 示例。
+  - `POST suggestions/:id/accept` 从“`context_update` 暂不支持 accept”改为“仅支持写入 `learning_profile` 白名单字段”。
+- 更新 `schema.md`，明确 `knowledge_suggestion.payload` 中 `context_update` 的目标、更新类型和字段白名单。
+- 更新 `stage-plan.md`，将 `context_update/profile_update` 契约冻结加入 Gate B，将后续实现验收加入 Gate E。
+- 更新 `pitfalls.md`，记录建议类型必须先冻结写入目标和字段边界。
+
+### 当前阻塞
+- 无文档阻塞。实现层仍未改：当前后端和前端还需要后续闭环把 `context_update/profile_update` accept 真正写入 `learning_profile`。
+
+### 关键决策
+- `context_update` 第一版只允许 `target=learning_profile`、`updateType=profile_update`。
+- 白名单字段固定为 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。
+- 用户确认后只做 patch/merge，不整条替换画像；非白名单字段、任意长期记忆、任意 JSON 写入都拒绝。
+
+### 验收结果
+- 旧契约文案扫描通过：总 SDD、专项设计、API/schema 契约和 stage-plan 不再保留“`context_update` 暂不支持 accept / 只能忽略”的当前约束。
+- `npm run harness:check` 通过，0 error；仅保留 Stage 12 Gate E 12/22 的阶段性 warning。
+
+### Gate E 状态
+- [x] `context_update/profile_update` 契约已补充：确认后只允许写入 `learning_profile` 白名单字段。
+- [ ] `context_update/profile_update` accept 写入 `learning_profile` 白名单字段的后端与前端验收待后续实现。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`。
+- [x] 下一步实现范围已明确。
+
+## 2026-07-06（Stage 12 Day 12：画像更新建议确认写入）
+
+### 今日目标
+- 实现 `context_update/profile_update` 待确认建议的 accept 闭环：用户确认后只 patch `learning_profile` 白名单字段。
+
+### 今日完成
+- 后端 `AcceptSuggestion` 移除 `context_update` 只能拒绝的旧分支，新增 `context_update/profile_update` payload 校验。
+- `POST /api/private/learning/knowledge/suggestions` 创建阶段即校验 `target=learning_profile`、`updateType=profile_update` 和 6 个白名单字段，避免非法 pending 数据进入库。
+- `KnowledgeSuggestionRepo` 新增事务型 `AcceptProfileUpdateSuggestion`：
+  - 锁定 pending suggestion。
+  - 查找或创建当前 owner 的 `learning_profile`。
+  - 只 patch `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。
+  - 同一事务内更新 suggestion 为 `accepted` 并返回 `applied.profileUpdates`。
+- 前端 `lib/api/private.ts` 的 accept 返回类型从 `memories` 改为 `profileUpdates`。
+- AI 教练聊天页和高级上下文调试页均允许确认 `context_update`，提示文案改为“将只更新学习画像”。
+- `backend/docs/api.md` 同步更新 suggestions accept 说明。
+- `stage-plan.md` 勾选 Stage 12 Gate E 中 `context_update/profile_update` accept 验收项。
+- `pitfalls.md` 新增“写入型 curl 验收污染本地业务数据”，提醒后续验收先备份/可选恢复业务字段。
+
+### 当前阻塞
+- 无。本闭环不做任意长期记忆、不新增画像字段、不开放任意 JSON 写入。
+
+### 关键决策
+- 画像更新建议采用 patch/merge 语义；未出现在 patch 中的画像字段保持不变。
+- `context_update` 创建和确认两端都做同一套白名单校验。
+- 若当前 owner 尚未配置 `learning_profile`，确认画像更新建议时允许创建一条最小画像记录后再 patch。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-go-cache go build ./...` 通过。
+- `npm run type-check` 通过。
+- `npm run build` 通过；仍有既有 `<img>`、React Hook dependency、metadata `themeColor` warning，不是本轮新增。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍保留阶段性 partial warning。
+- 提权启动 Go 后端后完成 API 验收：
+  - 非白名单字段 `favoriteColor` 创建 `context_update` 返回 `40001 / context_update.patch 包含非白名单字段`。
+  - 合法 `context_update/profile_update` 创建成功，返回 `pending`。
+  - accept 返回 `accepted`，`applied.profileUpdates` 包含 `learningPreference,skillSummary`。
+  - `GET /api/private/learning/profile` 返回更新后的 `learningPreference` 和 `skillSummary`。
+
+### Gate E 状态
+- [x] `context_update/profile_update` accept 写入 `learning_profile` 白名单字段的后端与前端验收通过。
+- [ ] 浏览器页面交互验收仍待用户确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`。
+- [x] 下一步验收范围已明确：浏览器交互确认或继续 Stage 12 未完成图谱 Gate E 项。
+
+## 2026-07-06（Stage 12 Day 13：历史 context_update pending 兼容）
+
+### 今日目标
+- 修复用户点击旧待确认建议时报 `context_update.target 只支持 learning_profile` 的问题。
+
+### 今日完成
+- 定位到本地仍有两条旧格式 pending 建议：
+  - `id=7`：`targetNode.type=profile` + `edge.type=has_preference`。
+  - `id=4`：`targetNode.type=profile` + `edge.type=has_attribute`。
+- 后端保持创建新 `context_update` 时的严格契约校验，不允许旧格式继续进入库。
+- 后端 accept 流程新增旧 pending 兼容：
+  - `has_preference` 映射为 `learningPreference`。
+  - `has_attribute` 从“背景摘要：...；技能摘要：...”中提取 `backgroundSummary` / `skillSummary`。
+  - 写入 suggestion payload 时归一化为新格式 `{target, updateType, patch}`。
+- 前端聊天页和高级调试页的 payload 摘要补充旧格式显示，旧 pending 会显示对应画像字段，而不是只显示“这条对话结论”。
+- Agent `propose_context_suggestion` 工具补充 `context_update` 本地校验，系统 prompt 明确只能生成新格式 profile_update payload。
+- 新增 `backend/internal/handler/knowledge_suggestion_test.go`，覆盖旧格式兼容和严格创建校验。
+- 重启 Go 后端和 Agent Service，使修复生效。
+
+### 当前阻塞
+- 无。为避免替用户写入画像，没有直接确认现有 `id=4` / `id=7` 两条真实 pending 建议。
+
+### 关键决策
+- 新建建议必须使用新契约；旧格式只在 accept 已存在 pending 时做安全兼容。
+- 旧 `has_attribute` 仅解析明确的中文字段前缀，无法解析时才整体落到 `backgroundSummary`，不做任意字段写入。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-go-cache go test ./internal/handler` 通过。
+- `npm run type-check` 通过。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache agent-service/.venv/bin/python -m py_compile agent-service/app/tools/learning.py agent-service/app/agents/learning_coach.py` 通过。
+- API 验收：
+  - 旧格式 `context_update` 创建仍返回 `40001 / context_update.target 只支持 learning_profile`，符合“新建必须新契约”预期。
+  - 新格式 `context_update/profile_update` 创建成功，随后 reject 清理成功，未写入画像。
+  - 只读查询确认真实 pending `id=4` / `id=7` 仍保留，未被验收误确认。
+
+### Gate E 状态
+- [x] `context_update/profile_update` accept 写入 `learning_profile` 白名单字段的后端与前端验收继续有效。
+- [x] 历史旧格式 pending 建议可通过后端兼容路径确认。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`。
+- [x] 下一步让用户在浏览器确认 `id=4` / `id=7` 是否符合预期。
+
+## 2026-07-06（Stage 12 Day 13 补充：历史消息回放代理修复）
+
+### 今日目标
+- 修复 AI 教练聊天页点击历史对话时报“加载历史消息失败”的问题，并重新启动前后端服务。
+
+### 今日完成
+- 定位到历史对话列表走 Go 后端 `/api/private/agent/conversations`，但历史消息回放直接从浏览器请求 Python `localhost:8000/api/chat/history/:id`，与 Go 统一响应和 CORS/鉴权入口不一致。
+- 新增 Go 后端代理接口 `GET /api/private/agent/conversations/:id/history`：
+  - 先校验对话存在且属于当前 owner。
+  - 透传 Bearer token 到 Python Agent `/api/chat/history/:id`。
+  - 将 Python 原始 JSON 包装为项目统一响应 `{code,message,data,traceId}`，避免前端 `adminFetch` 解析失败。
+- 前端 `getAgentConversationHistory` 改为调用 Go 代理接口，移除 `private.ts` 中未再使用的 `agentFetch`。
+- 同步更新 `api-contract.md` 与 `backend/docs/api.md`。
+- 已重新启动 Go 后端 `8080`、Python Agent `8000`、Next dev server `3000`。
+
+### 当前阻塞
+- 无。仍需用户在浏览器里点击历史对话和“确认记下”做最终交互确认。
+
+### 关键决策
+- 历史回放统一走 Go 后端私有 API 入口；前端发送 SSE 对话仍暂时直连 Python Agent，后续若出现 CORS 或鉴权不一致再单独收敛为 Go SSE 代理。
+- 本次不自动 accept `id=4` / `id=7` 旧 pending 建议，避免在用户未确认时写入 `learning_profile`。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-go-cache go test ./internal/handler ./internal/router` 通过。
+- `npm run type-check` 通过。
+- `npm run harness:check` 0 error；Stage 12 Gate E 仍有阶段性 warning。
+- `GET http://localhost:8080/api/health` 返回 `code=0`。
+- `GET http://localhost:8000/health` 返回 `{"status":"ok","service":"agent-service"}`。
+- `HEAD http://localhost:3000/admin/learning/chat` 返回 307 到 `/admin/login`。
+- `GET /api/private/agent/conversations/21/history?limit=2` 返回统一响应，`data.messages` 含 2 条历史消息，`hasMore=true`。
+- `GET /api/private/learning/knowledge/suggestions?status=pending` 仍返回旧 pending `id=4` / `id=7`，未被本次验收确认写入。
+
+### 下一步
+- 用户在浏览器刷新 `/admin/learning/chat` 后：
+  - 点击历史对话确认不再出现“加载历史消息失败”。
+  - 点击 `id=4` / `id=7` 对应卡片“确认记下”，确认旧格式 pending 兼容路径符合预期。
+
+## 2026-07-06（Stage 12 Day 13 补充：画像写入确认闭环复盘）
+
+### 今日目标
+- 复盘 AI 教练“完善学习画像 → 用户确认 → 写入画像”的实际闭环，明确最初看起来未同步的原因和后续开发注意事项。
+
+### 今日完成
+- 用户在 AI 教练聊天页看到新的待确认卡片：`context_update/profile_update`，payload 包含 `weaknessSummary` 与 `resumeSnapshot`。
+- 用户点击“确认记下”后，学习画像已成功更新，浏览器交互闭环确认通过。
+- 复盘发现本轮“最开始不能更新同步”不是单一后端写库失败，而是三类问题叠加：
+  - 早期 `context_update` 只定义了 pending 建议，accept 写入边界未冻结，前端只能忽略或后端拒绝。
+  - 契约升级后，历史 pending 建议仍是旧 payload 格式，accept 初期无法识别旧格式。
+  - 后续新建议虽然可以写入学习画像，但 AI 生成的 patch 起初没有包含 `resumeSnapshot`，用户在画像页期望看到“简历快照”更新时会误判为未同步。
+- 实际解决路径：
+  - 冻结 `context_update/profile_update` 的写入边界，只允许 patch `learning_profile` 白名单字段。
+  - 后端 accept 增加事务型画像 patch，并返回 `applied.profileUpdates`。
+  - 兼容历史旧格式 pending 建议，只在 accept 阶段安全映射到新 payload。
+  - Agent prompt 与工具校验要求新建画像更新建议使用新格式，并允许/引导写入 `resumeSnapshot`。
+  - 用户最终通过浏览器确认 `resumeSnapshot` 与 `weaknessSummary` 可写入学习画像。
+
+### 当前阻塞
+- 无。学习画像确认写入闭环已可用。
+
+### 关键决策
+- `learning_profile` 是学习画像真源；`public_profile` 是公开个人资料真源，两者不会自动互相同步。
+- AI 只能创建 pending 建议，不能直接写入画像；用户点击确认后由 Go 后端事务性写入。
+- 画像更新采用 patch/merge，未出现在 patch 中的字段不会变化；因此 AI 想更新“简历快照”时必须显式包含 `resumeSnapshot`。
+- 前端后续应在确认成功后展示具体写入字段，避免用户只看到卡片消失而不知道写入了哪里。
+
+### 验收结果
+- 用户在浏览器中确认新的画像更新建议已成功写入。
+- 只读 API / DB 诊断曾确认：
+  - `knowledge_suggestion` 中相关 `context_update` 建议已变为 `accepted`。
+  - `GET /api/private/learning/profile` 返回更新后的学习画像字段。
+  - pending 建议队列可清空。
+
+### Gate E 状态
+- [x] AI 教练聊天页 `context_update/profile_update` 建议确认后可写入 `learning_profile.resumeSnapshot` 与 `learning_profile.weaknessSummary`。
+- [x] 浏览器页面交互验收通过。
+
+### Gate F 状态
+- [x] 本次复盘已写入 `progress-log.md`。
+- [x] 可复用踩坑已写入 `pitfalls.md`。
+
+## 2026-07-06（公开个人页与后台入口解耦）
+
+### 今日目标
+- 将后台管理入口从公开个人网页中移除，让个人网页保持纯展示定位。
+
+### 今日完成
+- 删除公开导航中的 `Background` 链接，不再从个人网页跳转 `/admin/login`。
+- 保留 `/admin/login` 和 `/admin/*` 后台路由，后台仍可通过直接访问地址进入。
+- 明确当前不拆分为两个仓库：先保持 monorepo，按路由入口和导航边界解耦；等后台出现独立部署节奏、独立权限团队、不同技术栈或体量明显膨胀时再评估拆仓。
+
+### 当前阻塞
+- 无。
+
+### 关键决策
+- 本闭环只做展示层入口解耦，不改后台功能、登录鉴权、API 契约或数据库 schema。
+- 公开站与后台的第一层边界放在导航和路由入口，不通过拆仓解决当前问题。
+
+### 验收结果
+- 静态扫描确认 `components` 和 `app` 下不再存在 `href="/admin/login"` 或公开导航文案 `Background`。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍保留阶段性 warning。
+- `npm run lint` 通过；仅保留既有 warning：`NotionBlockRenderer.tsx` 的 `<img>` 和 `particles.tsx` 的 hook dependency。
+
+### Gate E 状态
+- [x] 公开个人网页不再展示后台管理入口。
+- [x] `/admin` 后台路由保留，未破坏后台直接访问方式。
+
+### Gate F 状态
+- [x] 本次闭环已写入 `progress-log.md`。
+- [x] 本次为窄范围导航调整，无需更新 `pitfalls.md`。
+
+## 2026-07-06（AI 教练当前会话上下文稳定化 Day 1）
+
+### 今日目标
+- 修复 AI 教练模型调用时没有稳定注入当前 `conversation_id` 历史消息的问题。
+
+### 今日完成
+- 用户确认 Gate C：理解 `conversation_id` 是会话上下文锚点、最近历史需要每轮显式注入、`MemorySaver` 不能作为生产级跨轮记忆、`HumanMessage` / `AIMessage` 分别对应用户和助手消息。
+- 修改 `agent-service/app/api/chat.py`：
+  - 新增最近历史加载器，从 `agent_message` 读取最近 20 条 `user` / `assistant` 消息，按正序转换为 LangChain message。
+  - 已有 `conversation_id` 时校验 conversation 属于当前 owner，不匹配统一返回 404。
+  - 按“读历史 → 保存当前用户消息 → `history + current user` 调 Agent”的顺序构造输入，避免当前消息重复注入。
+  - `thread_id` 改为 `conversation_id:user_message_id`，让 `MemorySaver` 只服务单轮 tool loop，避免与 DB 历史叠加。
+  - 历史回放接口也复用 owner 校验，避免跨 owner 读取历史。
+- 修改 `agent-service/app/agents/learning_coach.py`：补充系统提示词，要求每轮结合最近历史理解指代；用户问“刚才/之前/当前会话”时优先依据传入历史回答。
+
+### 当前阻塞
+- 未启动真实前后端和 LLM 做浏览器对话回归；刷新页面、重启 agent-service 后引用前文的 Gate E 项仍待用户实测确认。
+
+### 关键决策
+- 短期会话上下文以 `agent_message` 为准，不以进程内 `MemorySaver` 为准。
+- Day 1 只注入自然语言 `user` / `assistant` 历史，不注入历史 `tool` 消息，避免 tool call / tool result 配对不完整导致协议风险。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile app/api/chat.py app/agents/learning_coach.py` 通过。
+- `python3 -c "import app.api.chat; import app.agents.learning_coach; print('ok')"` 通过。
+- 针对新增常量和 prompt 的导入断言通过。
+- `git diff --check -- agent-service/app/api/chat.py agent-service/app/agents/learning_coach.py` 通过。
+- 首次直接运行 `python3 -m py_compile ...` 因系统 Python 尝试写入 `~/Library/Caches/com.apple.python/...` 被沙箱拒绝，改用 `PYTHONPYCACHEPREFIX` 后通过；不是代码错误。
+
+### Gate E 状态
+- [x] agent-service 导入检查通过。
+- [ ] 新建对话第二轮能回答“刚才说过的薄弱点”（待浏览器/接口实测）。
+- [ ] 刷新页面后继续同一会话，AI 能引用前文（待浏览器/接口实测）。
+- [ ] 重启 agent-service 后继续同一会话，AI 仍能引用前文（待浏览器/接口实测）。
+- [ ] 新对话创建、历史回放、待确认建议创建不回归（待浏览器/接口实测）。
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] `pitfalls.md` 已写入“保存聊天记录不等于注入模型上下文”。
+- [x] 本闭环产出物检查已准备，等待用户确认后再进入下一闭环。
+
+## 2026-07-06（AI 教练当前会话上下文稳定化 Day 1 浏览器验收补充）
+
+### 今日目标
+- 验证 AI 教练短期历史注入在真实浏览器对话中是否生效。
+
+### 今日完成
+- 用户在 AI 教练聊天页输入：“我的薄弱点是 Go 后端系统性不足，学习偏好是项目驱动。”
+- 第二轮追问：“我刚才说我的薄弱点和学习偏好是什么？”
+  - AI 正确回答：薄弱点是 Go 后端系统性不足，学习偏好是项目驱动。
+- 刷新/继续当前会话后追问：“当前会话之前我们聊了什么？”
+  - AI 能基于最近历史概括本会话内容，包括用户提供的薄弱点、学习偏好、当前状态诊断和目标追问。
+
+### 当前阻塞
+- 仍需重启 `agent-service` 后继续同一会话，验证 DB 历史恢复不依赖进程内 `MemorySaver`。
+- 新对话创建、历史回放、待确认建议创建的完整回归仍待最终确认。
+
+### 关键决策
+- 当前结果证明 Day 1 的 `agent_message -> recent history -> Agent` 链路在同一进程和刷新场景下已生效。
+
+### Gate E 状态
+- [x] 新建对话第二轮能回答“刚才说过的薄弱点”。
+- [x] 刷新页面后继续同一会话，AI 能引用前文。
+- [ ] 重启 `agent-service` 后继续同一会话，AI 仍能引用前文。
+- [ ] 新对话创建、历史回放、待确认建议创建不回归。
+
+### Gate F 状态
+- [x] 本次浏览器验收补充已写入 `progress-log.md`。
+
+## 2026-07-06（AI 教练当前会话上下文稳定化 Day 1 重启验收）
+
+### 今日目标
+- 验证重启 `agent-service` 后，AI 教练仍能从 DB 历史恢复同一会话上下文。
+
+### 今日完成
+- 重启 Python Agent 服务后，用户在同一会话追问：“我之前说我的学习偏好是什么？”
+- AI 正确回答：“你刚才说你的学习偏好是 项目驱动。”
+
+### 当前阻塞
+- 新对话创建、历史回放、待确认建议创建的完整回归仍待最终确认。
+
+### 关键决策
+- 这次结果证明 Day 1 修复不依赖进程内 `MemorySaver`；服务重启后仍能通过 `conversation_id -> agent_message -> recent history` 恢复短期上下文。
+
+### Gate E 状态
+- [x] 重启 `agent-service` 后继续同一会话，AI 仍能引用前文。
+- [ ] 新对话创建、历史回放、待确认建议创建不回归。
+
+### Gate F 状态
+- [x] 本次重启验收已写入 `progress-log.md`。
+
+## 2026-07-06（AI 教练当前会话上下文稳定化 Day 1 回归确认）
+
+### 今日目标
+- 确认 Day 1 历史注入修复没有破坏新对话、历史回放和待确认建议链路。
+
+### 今日完成
+- 用户确认新对话创建、历史回放和待确认建议创建均正常。
+- `docs/dev-harness/2026-07-06-learning-coach-context-stage.md` 中 Day 1 Gate E 全部勾选完成。
+
+### 当前阻塞
+- 无。Day 1 小闭环已完成。
+
+### 关键决策
+- 暂不进入 Day 2 工具历史注入；Day 1 先以 user / assistant 自然语言历史恢复作为稳定边界。
+
+### Gate E 状态
+- [x] 新建对话第二轮能回答“刚才说过的薄弱点”。
+- [x] 刷新页面后继续同一会话，AI 能引用前文。
+- [x] 重启 `agent-service` 后继续同一会话，AI 仍能引用前文。
+- [x] 新对话创建、历史回放、待确认建议创建不回归。
+- [x] agent-service 导入检查通过。
+
+### Gate F 状态
+- [x] Day 1 闭环产出物检查已输出。
+
+## 2026-07-06（AI 教练当前会话上下文稳定化 Day 2 暂缓）
+
+### 今日目标
+- 决定是否继续实现历史 tool 消息注入。
+
+### 今日完成
+- 复盘当前 Agent 工具类型：主要是读取画像、目标、计划、技能、图谱摘要和待确认建议，数量不多，且可在每轮重新调用。
+- 与用户确认：历史 tool 消息注入当前可以不写，先作为 TODO 保留。
+- 更新 `docs/dev-harness/2026-07-06-learning-coach-context-stage.md`，将 Day 2 从候选计划改为“TODO / 暂缓项”。
+
+### 当前阻塞
+- 无。该需求主动暂缓，不阻塞 Day 1 已完成闭环。
+
+### 关键决策
+- 不马上做历史 tool replay。原因是 tool result 回放需要处理 assistant tool_calls / tool result 成对、顺序和长度控制，复杂度高；当前读取型工具每轮重新调用更稳。
+- 后续只有当用户明确需要追问“刚才工具查到了什么依据”，或工具调用成本/延迟明显影响体验时，再重新评估 Day 2。
+
+### Gate 状态
+- [x] Day 2 已转为 TODO / 暂缓，不进入当前实现闭环。
+
+## 2026-07-06（Stage 12 知识图谱后端 Gate E 复验）
+
+### 今日目标
+- 复验 Stage 12 私有学习知识图谱后端 Gate E 闭环，确认表、节点 CRUD、关系 CRUD、初始化幂等和图谱查询接口可用。
+
+### 今日完成
+- 健康检查与登录：
+  - `GET /api/health` 返回 `code=0`。
+  - `GET /health` 返回 Agent 服务 `ok`。
+  - `POST /api/auth/login` 使用 `owner / owner123` 登录成功，并返回 `data.accessToken`。
+- 表与列表接口：
+  - `GET /api/private/learning/knowledge/nodes` 返回 `code=0`，当前节点数 `56`。
+  - `GET /api/private/learning/knowledge/edges` 返回 `code=0`，当前关系数 `17`。
+  - 结合列表接口和已有迁移 `backend/migrations/20260624120000_knowledge_graph.sql`，确认 `knowledge_node` / `knowledge_edge` 已建且 migration 可执行。
+- 节点 CRUD：
+  - 创建临时节点 A/B 成功，节点 ID 分别为 `189` / `190`。
+  - 关键词查询命中临时节点。
+  - 更新节点 A 的 `mastery=proficient`、`importance=5` 成功。
+  - 验收结束后删除临时节点成功。
+- 关系 CRUD：
+  - 首次使用非法 `edgeType=related_to` 被拒绝，确认后端枚举校验生效。
+  - 使用有效关系类型 `supports_goal` 创建临时关系 `442` 成功。
+  - 按 source node 查询命中该关系。
+  - 更新临时关系 `weight=9` 和描述成功。
+  - 验收结束后删除临时关系成功。
+- 初始化幂等：
+  - 连续两次调用 `POST /api/private/learning/knowledge/initialize`，sources 为 `goals/skills/projects/plans`，`overwriteAuto=true`。
+  - 两次均返回 `nodeSummary {created:0, skipped:0, updated:36}`、`edgeSummary {created:0, skipped:0, updated:0}`，未重复造脏数据。
+- 图谱查询：
+  - `GET /api/private/learning/knowledge/summary` 返回 `nodeCount=56`、`edgeCount=17`、`goalCount=3`、`weaknessCount=3`、`resourceCount=0`。
+  - 创建临时目标 `10` 后初始化 goal 节点，创建临时 next step 节点和 `next_step` 关系。
+  - `GET /api/private/learning/knowledge/goals/10/graph` 返回 `nodeCount=2`、`edgeCount=1`。
+  - `GET /api/private/learning/knowledge/goals/10/next-path` 返回 `stepCount=1`，第一步为 `Harness Next Step 1783339309`。
+  - 验收结束后删除临时关系、临时节点和临时学习目标成功。
+
+### 当前阻塞
+- 无后端阻塞。本闭环未复验 AI Coach 计划生成和聊天图谱使用。
+
+### Gate E 状态
+- [x] `knowledge_node` / `knowledge_edge` 表已建，migration 可执行。
+- [x] 节点 CRUD curl 全通。
+- [x] 关系 CRUD curl 全通。
+- [x] 初始化接口可从现有数据生成图谱节点和关系，且幂等执行不重复造脏数据。
+- [x] summary / goal graph / next path 接口返回结构正确。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。（本闭环未复验）
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。（本闭环未复验）
+
+### Gate F 状态
+- [x] `progress-log.md` 已更新。
+- [x] 本闭环未产生新的可复用踩坑，`pitfalls.md` 无需新增。
+
+## 2026-07-06（Stage 12 验收范围修正：移除高级管理维护项）
+
+### 今日目标
+- 根据用户确认，修正 Stage 12 剩余验收范围：`高级管理仍可维护节点和关系`、`AI 使用预览能展示目标相关子图和推荐路径` 已不属于当前阶段用户验收项。
+
+### 今日完成
+- 从 `stage-plan.md` 当前 Stage 12 Gate E 中移除 `高级管理仍可维护节点和关系`。
+- 将 Stage 12 设计决策中的写入边界改为“已冻结私有接口和初始化接口”，不再把后台管理 UI 作为图谱写入来源。
+- 将 Day 4 产出从“前端高级上下文页 / 高级管理 + AI 使用预览”修正为“前端上下文预览 / AI 使用预览”。
+- 将历史 `progress-log.md` 中旧的 `knowledge-graph` 菜单维护验收项标记为“历史旧验收项，已被后续范围调整废弃”。
+- 将 `pitfalls.md` 中“节点/关系 CRUD 保留在高级管理”修正为“内部调试/API 能力，不作为本阶段用户验收入口”。
+- 从 `stage-plan.md` 当前 Stage 12 Gate E 中移除 `AI 使用预览能展示目标相关子图和推荐路径`；图谱作为 AI Coach 上下文，不作为普通用户前端预览功能验收。
+
+### Gate E 状态
+- [x] 高级管理维护节点/关系已从当前 Stage 12 Gate E 范围移除。
+- [x] AI 使用预览已从当前 Stage 12 Gate E 范围移除。
+- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+
+### Gate F 状态
+- [x] `progress-log.md` 已记录本次验收范围修正。
+
+## 2026-07-07（Stage 12 AI 建议语义分流契约补充）
+
+### 今日目标
+- 根据用户确认，将 AI 教练建议从单一 `context_update/profile_update` 扩展为按写入目标语义分流。
+
+### 今日完成
+- 更新总 SDD：
+  - 明确 AI 建议必须按学习计划、学习目标、学习画像、知识图谱上下文四类分流。
+  - 新增 `goal_update` / `plan_update` 建议类型。
+  - 固定分类优先级：计划 > 目标 > 画像。
+  - 明确禁止把具体月份计划、周计划、任务列表或短期频率写入 `learningPreference`。
+- 更新 Stage 12 知识图谱设计文档与 AI 教练上下文稳定化设计文档：
+  - 同一次对话允许拆成多张 pending 建议卡片。
+  - 典型拆分示例：`goal_update`“秋招后端岗冲刺” + `plan_update`“2026 年 7 月秋招学习计划”。
+- 更新 `schema.md`：
+  - `knowledge_suggestion.suggestion_type` 枚举补充 `goal_update` / `plan_update`。
+  - 补充 `goal_update` / `plan_update` payload 约定和字段白名单。
+- 更新 `api-contract.md`：
+  - suggestions 查询/创建类型枚举补充 `goal_update` / `plan_update`。
+  - accept 响应 `applied` 补充 `goal`、`plan`、`tasks`。
+  - accept 备注明确 `goal_update` 写 `learning_goal`，`plan_update` 写 `learning_plan` / `learning_task`。
+  - 前端类型文案固定为“更新学习目标 / 新增学习计划 / 更新学习画像”。
+- 更新 `stage-plan.md`：
+  - Gate B/D/E 加入语义分流契约冻结项。
+  - 新增 Day 9 候选闭环：后端 accept + Agent 拆卡 + 前端类型文案。
+- 更新 `pitfalls.md`：新增“短期计划误写入学习画像”踩坑。
+
+### 当前阻塞
+- 无文档阻塞。实现层尚未改：`goal_update` / `plan_update` 的后端 accept、Agent 生成建议和前端展示仍待下一闭环。
+
+### 关键决策
+- `learning_profile.learning_preference` 只保存长期稳定偏好，不保存具体月份计划、周计划或任务列表。
+- 用户一句话同时包含目标和计划时，AI 应生成至少两张待确认卡片，而不是合并成一条画像更新。
+- `plan_update` 可以先支持新增计划 + 基础任务，复杂编辑后确认可后续补齐。
+
+### Gate 状态
+- [x] `goal_update` / `plan_update` 语义分流契约已补充：确认后分别写入 `learning_goal` 与 `learning_plan` / `learning_task`。（文档冻结）
+- [ ] `goal_update` / `plan_update` accept 写入正式目标和计划的后端与前端验收通过。
+- [ ] Agent 生成建议时能把同一对话拆成目标卡片和计划卡片，且不会把短期计划写入 `learningPreference`。
+
+## 2026-07-07（Stage 12 AI 建议语义分流实现闭环）
+
+### 今日目标
+- 实现 `goal_update` / `plan_update` 从 Agent pending 建议到用户确认写入正式目标/计划的最小闭环。
+
+### 今日完成
+- Go 后端 suggestions 通道新增 `goal_update` / `plan_update` 类型支持：
+  - 创建建议时校验 payload target、updateType、字段白名单和日期格式。
+  - `goal_update` accept 在事务中新增或更新 `learning_goal`。
+  - `plan_update` accept 在事务中新增 `learning_plan`，并按 payload 创建关联 `learning_task`。
+  - accept 响应的 `applied` 补充 `goal`、`plan`、`tasks`。
+- Agent `propose_context_suggestion` 工具新增 `goal_update` / `plan_update` 本地白名单校验。
+- Learning Coach system prompt 补充语义分流规则：
+  - 计划 > 目标 > 画像。
+  - 明确时间、频率、周次、任务列表优先 `plan_update`。
+  - 阶段目标、职业方向、主攻技术栈优先 `goal_update`。
+  - 禁止把短期计划、周计划、每天 2h 写入 `learningPreference`。
+- 前端聊天页和知识图谱调试页补充新类型文案、payload 摘要和确认成功反馈。
+- 新增 Go handler parser 单元测试，覆盖 `goal_update` / `plan_update` 合法 payload 与非白名单字段拒绝。
+
+### 当前阻塞
+- 真实 LLM 对话拆卡和浏览器点击确认还未实测；需要启动完整前后端、Agent 和 MySQL 后，由用户在 AI 教练页确认。
+- 本闭环未运行写入型 curl，以避免在未告知恢复策略前污染本地学习目标/计划数据。
+
+### 关键决策
+- `plan_update` 本轮只支持新增学习计划 + 基础任务；复杂的“编辑已有计划后确认”后续再做。
+- `goal_update` 若建议外层 `goalId` 有值则更新该目标，否则创建新目标。
+- `plan_update` 的 `goalId` 可从 payload 自动回填到建议外层，用于列表过滤和去重；若外层与 payload 不一致则拒绝。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-gocache go test ./internal/handler ./internal/repository` 通过。
+- `GOCACHE=/private/tmp/personal-profile-gocache go build ./...` 通过。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile app/tools/learning.py app/agents/learning_coach.py` 通过。
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -c "import app.tools.learning; import app.agents.learning_coach; print('ok')"` 通过；仅有既有 urllib3 / LangGraph warning。
+- `npm run lint` 通过；仅保留既有 `<img>` 与 hook dependency warning。
+- `npm run build` 通过；仅保留既有 metadata `themeColor` 和 Browserslist warning。
+- `npm run harness:check` 通过，0 error；Stage 12 Gate E 仍保留阶段性 warning。
+
+### Gate 状态
+- [ ] `goal_update` / `plan_update` accept 写入正式目标和计划的后端与前端验收通过。（代码与构建验证已通过，待写入型 curl 或浏览器确认）
+- [ ] Agent 生成建议时能把同一对话拆成目标卡片和计划卡片，且不会把短期计划写入 `learningPreference`。（prompt 与工具校验已接入，待真实 LLM 对话确认）
+
+### Gate F 状态
+- [x] 本次实现闭环已写入 `progress-log.md`。
+- [x] 本次无新增可复用踩坑，沿用“短期计划误写入学习画像”和“写入型 curl 验收污染本地业务数据”记录。
+
+## 2026-07-07（Stage 12 AI 建议语义分流验收）
+
+### 今日目标
+- 验收 `goal_update` / `plan_update` 从建议创建、用户确认到正式目标/计划写入的闭环，并验证 Agent 是否能把同一条用户输入拆成目标卡片和计划卡片。
+
+### 今日完成
+- 发现 8080 上原有后端进程是旧代码版本，`goal_update` 创建返回 `40001 suggestionType 非法`；停止旧进程后，用当前工作区代码重新启动 Go 后端。
+- 本机 MySQL 当前 `pp_app/pp_dev_pwd` 不可用，沿用既有踩坑记录，使用 Homebrew MySQL root 无密码 DSN 仅作为本次本地验收连接。
+- 完成 `goal_update` 正向 curl 验收：
+  - 创建 pending 建议成功：`knowledge_suggestion.id=12`，`suggestion_type=goal_update`。
+  - accept 成功，写入 `learning_goal.id=11`，标题为 `Harness Goal Update 验收 20260707105923`。
+  - `GET /api/private/learning/goals` 可读到该目标。
+- 完成 `plan_update` 正向 curl 验收：
+  - 创建 pending 建议成功：`knowledge_suggestion.id=13`，`suggestion_type=plan_update`。
+  - accept 成功，写入 `learning_plan.id=8`，并创建 4 条 `learning_task`。
+  - `GET /api/private/learning/plans` 可读到计划，`GET /api/private/learning/plans/8/tasks` 返回 4 条任务。
+- 完成写入清理：
+  - `DELETE /api/private/learning/plans/8` 成功，4 条任务随计划软删。
+  - `DELETE /api/private/learning/goals/11` 成功。
+  - MySQL 复查：临时 goal / plan / tasks 均为软删除状态；建议 `id=12/13` 保留 accepted 审计记录。
+- 完成负例验收：
+  - `goal_update.goal.learningPreference` 返回 `40001 goal_update.goal 包含非白名单字段`。
+  - `plan_update.plan.learningPreference` 返回 `40001 plan_update.plan 包含非白名单字段`。
+  - `plan_update.plan.startDate=2026/07/01` 返回 `40001 plan_update.plan.startDate 格式必须为 YYYY-MM-DD`。
+- 启动 agent-service，并完成真实 LLM 拆卡验收：
+  - 输入“秋招后端岗冲刺，Go 主学 Java 辅学...2026 年 7 月周中每天 2h，W1 Go 并发，W2 MySQL，W3 Agent，W4 后端实战整合...帮我记下来”。
+  - Agent 先调用 `get_coach_context`，再创建两条建议：`knowledge_suggestion.id=16` 为 `goal_update`，`id=17` 为 `plan_update`。
+  - MySQL 查询确认两条新建议的 `payload.target/updateType` 分别为 `learning_goal/goal_update` 与 `learning_plan/plan_update`，`learning_preference_patch` 均为 `NULL`。
+  - 验收后通过 reject 清理 `id=16/17`，并删除临时会话 `id=23`；复查 `agent_message` 临时消息数为 0。
+
+### 当前阻塞
+- 前端浏览器自动验收未完成：in-app browser 中 `/admin/login` 表单提交只触发原生刷新到 `/admin/login?`，未进入 React `onFinish` 登录逻辑；该浏览器环境也不允许写入 `document.cookie`，无法绕过登录页进入 `/admin/learning/chat`。
+- 因此本轮不勾选“前端聊天页建议卡片展示、确认和忽略浏览器验收”。需要用户在真实浏览器里登录后台后确认卡片文案与点击行为，或后续单独排查 in-app browser 登录水合问题。
+
+### 关键决策
+- 将 Stage 12 Gate E 原来的“`goal_update` / `plan_update` accept 写入正式目标和计划的后端与前端验收通过”拆为两项：
+  - 后端 curl accept 写入验收。
+  - 前端聊天页建议卡片浏览器验收。
+- 本次只勾选已经有 curl / DB / Agent 证据支撑的后端写入和 Agent 拆卡项。
+
+### 验收结果
+- `POST /api/private/learning/knowledge/suggestions` 创建 `goal_update` / `plan_update`：通过。
+- `POST /api/private/learning/knowledge/suggestions/:id/accept` 写入 `learning_goal` / `learning_plan` / `learning_task`：通过。
+- 负例白名单与日期校验：通过。
+- 真实 Agent `/api/chat` 拆卡：通过，生成 `goal_update` + `plan_update`，未写 `learningPreference`。
+- 验收临时业务数据清理：通过。
+- 前端浏览器卡片点击验收：未通过 / 未完成，原因是 in-app browser 登录页未触发客户端登录逻辑。
+
+### Gate 状态
+- [x] `goal_update` / `plan_update` accept 写入正式目标和计划的后端 curl 验收通过。
+- [x] Agent 生成建议时能把同一对话拆成目标卡片和计划卡片，且不会把短期计划写入 `learningPreference`。
+- [ ] 前端聊天页对 `goal_update` / `plan_update` 建议卡片的展示、确认和忽略浏览器验收通过。
+
+## 2026-07-07（Stage 12 AI 待确认卡片触发修复）
+
+### 今日目标
+- 修复用户反馈的“AI 只问要不要保存，没有生成待确认卡片”问题，并重新启动前后端供浏览器验收。
+
+### 今日完成
+- 定位根因：`agent-service/app/api/chat.py` 的 `allow_write_tools` 只按“保存 / 写入 / 记下来”等显式写入词开放工具；当用户询问“这个版本怎么样，方便后续跟踪进度吗？”时，Agent 无法调用 `propose_context_suggestion`，因此不会生成卡片。
+- 将写工具开放判断提取为 `_allows_write_tools()`：
+  - 显式写入词仍开放。
+  - “具体目标/计划 + 后续跟踪/版本评审/进度语境”也开放 pending 建议工具。
+  - 纯问答如“这个版本怎么样？”、“Go 并发怎么学？”不开放。
+- 更新 Learning Coach prompt：
+  - 明确 `propose_context_suggestion` 只是创建 pending 待确认建议，不是正式保存。
+  - 信息足够生成卡片时，不再回复“要不要我把这些内容保存到系统里”，而是先创建待确认建议，并说明确认后才会写入。
+- 用当前工作区代码重启服务：
+  - Go 后端：`http://127.0.0.1:8080`
+  - agent-service：`http://127.0.0.1:8000`
+  - Next 前端：`http://127.0.0.1:3000`
+- 完成真实 Agent 验收：
+  - 输入不含“保存/记下来”的计划评审消息：“秋招后端岗冲刺...2026 年 7 月周中每天 2h...这个版本怎么样，方便后续跟踪进度吗？”
+  - SSE 返回 `get_coach_context` 后，连续调用两次 `propose_context_suggestion`。
+  - 创建 pending 建议 `id=18`（`goal_update`）和 `id=19`（`plan_update`）。
+  - `GET /api/private/learning/knowledge/suggestions?status=pending` 可读到两张卡片，且 payload 分别写向 `learning_goal` 和 `learning_plan`，未写 `learningPreference`。
+- 前端代码复核：
+  - `/admin/learning/chat` 会在发送完成后刷新 pending suggestions。
+  - `sourceConversationId=null` 的建议不会被当前会话过滤掉。
+  - `goal_update` / `plan_update` 文案分别为“更新学习目标 / 新增学习计划”。
+- 更新 `pitfalls.md`：新增“AI 待确认建议触发词过窄导致没有卡片”。
+
+### 当前阻塞
+- 无代码阻塞。前端真实浏览器点击“确认记下 / 忽略”的 Gate E 仍需用户验收。
+
+### 关键决策
+- pending 建议不等于正式写入，因此不能只用“保存/写入/记下来”触发。
+- 触发条件放宽只开放待确认建议通道；正式数据仍必须由用户在卡片上确认后才写入。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/api/chat.py agent-service/app/agents/learning_coach.py` 通过。
+- `_allows_write_tools()` 样例检查通过：
+  - `帮我记下来` -> `True`
+  - 具体秋招目标 + 7 月 W1-W4 计划 + 后续跟踪 -> `True`
+  - `这个版本怎么样？` -> `False`
+  - `Go 并发怎么学？` -> `False`
+- `GET /api/health` 返回 `code=0`。
+- `GET /health` 返回 `{"status":"ok","service":"agent-service"}`。
+- `GET /admin/login` 返回 HTTP 200。
+- 真实 `/api/chat` 端到端验收通过，生成 pending `goal_update id=18` + `plan_update id=19`。
+- `GET /api/private/learning/knowledge/suggestions?status=pending` 返回两张待确认卡片。
+
+### Gate 状态
+- [x] Agent 对“不含保存词但含可跟踪具体计划”的输入能生成 `goal_update` + `plan_update` 待确认卡片。
+- [x] 待确认卡片仍未写入正式目标 / 计划，保持用户确认边界。
+- [ ] 前端聊天页对 `goal_update` / `plan_update` 建议卡片的展示、确认和忽略浏览器验收通过。
+
 ## 2026-07-07（学习目标进度字段移除与计划完成驱动目标状态）
 
 ### 今日目标
@@ -1198,6 +2491,8 @@
 - 更新契约与 schema：
   - `learning_goal` 不再包含 `progress_percent`。
   - `GET/POST/PUT /api/private/learning/goals` 不再返回或接收 `progressPercent`。
+  - `goal_update` 建议 payload 白名单移除 `progressPercent`。
+  - SDD 和旧知识图谱设计 spec 同步移除旧字段说明。
 - 更新 migration 与 seed：
   - 新库初始化 SQL `0003_learning.sql` 移除 `progress_percent`。
   - 新增 `20260707160000_drop_learning_goal_progress_percent.sql`，用于旧库删除旧列。
@@ -1207,8 +2502,11 @@
   - `LearningPlanRepo.SyncGoalStatusFromPlans` 聚合有效关联计划状态，`archived` 计划不参与判断。
   - 创建、更新、删除计划以及任务状态导致计划状态变化后，会重新同步关联目标状态。
   - 计划 `goalId` 绑定时增加 owner 校验，避免跨 owner 或不存在目标被绑定。
-- 更新前端：
+  - `goal_update` parser 和 accept 流移除 `progressPercent`，并新增测试覆盖旧字段被拒绝。
+  - `plan_update` accept 创建计划时会按任务完成数归一化计划状态，再同步目标状态。
+- 更新前端与 agent-service：
   - 前端 `LearningGoal` 类型、概览表格、目标管理表格和表单移除“进度”字段。
+  - Agent prompt 与工具 payload 白名单移除 `progressPercent`。
 
 ### 当前阻塞
 - 无。

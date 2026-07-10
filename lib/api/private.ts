@@ -1,39 +1,4 @@
 import { adminFetch } from './admin'
-import { ApiError } from './client'
-import { readAdminAuthCookie, useAuthStore } from '../stores/auth'
-
-const AGENT_BASE = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? 'http://localhost:8000'
-
-function getAgentToken() {
-  return useAuthStore.getState().token || readAdminAuthCookie() || ''
-}
-
-async function agentFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getAgentToken()
-  const response = await fetch(`${AGENT_BASE}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    cache: init?.cache ?? 'no-store',
-  })
-
-  const contentType = response.headers.get('content-type') ?? ''
-  const payload = contentType.includes('application/json') ? await response.json() : null
-
-  if (!response.ok) {
-    const message =
-      (payload && typeof payload.detail === 'string' && payload.detail) ||
-      (payload && typeof payload.message === 'string' && payload.message) ||
-      `HTTP ${response.status}`
-
-    throw new ApiError(response.status, message)
-  }
-
-  return payload as T
-}
 
 export interface LearningProfile {
   id: number
@@ -240,6 +205,183 @@ export interface AgentHistoryResponse {
   nextBeforeId?: number | null
 }
 
+export type KnowledgeNodeType =
+  | 'skill'
+  | 'concept'
+  | 'project'
+  | 'goal'
+  | 'weakness'
+  | 'resource'
+
+export type KnowledgeNodeStatus = 'active' | 'archived'
+
+export type KnowledgeMasteryLevel =
+  | 'unknown'
+  | 'learning'
+  | 'familiar'
+  | 'proficient'
+
+export type KnowledgeEdgeType =
+  | 'depends_on'
+  | 'contains'
+  | 'supports_goal'
+  | 'used_in_project'
+  | 'has_weakness'
+  | 'recommended_resource'
+  | 'next_step'
+  | 'proves'
+
+export type KnowledgeSuggestionType =
+  | 'weakness'
+  | 'resource'
+  | 'context_update'
+  | 'edge'
+  | 'goal_update'
+  | 'plan_update'
+
+export type KnowledgeSuggestionStatus =
+  | 'pending'
+  | 'accepted'
+  | 'rejected'
+  | 'expired'
+
+export interface KnowledgeNode {
+  id: number
+  nodeType: KnowledgeNodeType
+  name: string
+  slug: string
+  description: string | null
+  status: KnowledgeNodeStatus
+  masteryLevel: KnowledgeMasteryLevel
+  importance: number
+  metadata: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface KnowledgeEdge {
+  id: number
+  sourceNodeId: number
+  targetNodeId: number
+  edgeType: KnowledgeEdgeType
+  weight: number
+  description: string | null
+  metadata: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export interface KnowledgeSummary {
+  nodeCount: number
+  edgeCount: number
+  goalCount: number
+  weaknessCount: number
+  resourceCount: number
+  coverage: {
+    goalsLinked: number
+    skillsLinked: number
+    projectsLinked: number
+  }
+}
+
+export interface KnowledgeGoalGraph {
+  goal: {
+    id: number
+    title: string
+  }
+  nodes: KnowledgeNode[]
+  edges: KnowledgeEdge[]
+  missingSignals: string[]
+}
+
+export interface KnowledgeGoalNextPath {
+  goal: {
+    id: number
+    title: string
+  }
+  steps: Array<{
+    nodeId: number
+    name: string
+    nodeType: KnowledgeNodeType
+    reason: string
+    relatedWeaknesses: string[]
+    recommendedResources: string[]
+  }>
+}
+
+export interface KnowledgeInitializeResult {
+  nodeSummary: {
+    created: number
+    updated: number
+    skipped: number
+  }
+  edgeSummary: {
+    created: number
+    updated: number
+    skipped: number
+  }
+  sources: string[]
+}
+
+export interface KnowledgeNodePayload {
+  nodeType: KnowledgeNodeType
+  name: string
+  slug: string
+  description?: string | null
+  status?: KnowledgeNodeStatus
+  masteryLevel?: KnowledgeMasteryLevel
+  importance?: number
+  metadata?: Record<string, unknown>
+}
+
+export interface KnowledgeEdgePayload {
+  sourceNodeId: number
+  targetNodeId: number
+  edgeType: KnowledgeEdgeType
+  weight?: number
+  description?: string | null
+  metadata?: Record<string, unknown>
+}
+
+export interface KnowledgeInitializePayload {
+  sources?: Array<'goals' | 'plans' | 'skills' | 'projects'>
+  overwriteAuto?: boolean
+}
+
+export interface KnowledgeSuggestion {
+  id: number
+  suggestionType: KnowledgeSuggestionType
+  status: KnowledgeSuggestionStatus
+  goalId: number | null
+  sourceConversationId: number | null
+  sourceMessageId: number | null
+  title: string
+  description: string | null
+  payload: Record<string, unknown>
+  reason: string | null
+  createdAt: string
+  updatedAt: string
+  resolvedAt: string | null
+}
+
+export interface KnowledgeSuggestionAcceptResult {
+  id: number
+  status: 'accepted'
+  resolvedAt: string
+  applied: {
+    nodes: KnowledgeNode[]
+    edges: KnowledgeEdge[]
+    profileUpdates: Array<{
+      field: string
+      oldValue: string | null
+      newValue: string | null
+    }>
+    goal: LearningGoal | null
+    plan: LearningPlan | null
+    tasks: LearningTask[]
+  }
+}
+
 export function getAgentConversations(): Promise<AgentConversation[]> {
   return adminFetch<AgentConversation[]>('/api/private/agent/conversations', {
     cache: 'no-store',
@@ -267,7 +409,156 @@ export function getAgentConversationHistory(
   }
 
   const query = search.toString()
-  return agentFetch<AgentHistoryResponse>(
-    `/api/chat/history/${conversationId}${query ? `?${query}` : ''}`,
+  return adminFetch<AgentHistoryResponse>(
+    `/api/private/agent/conversations/${conversationId}/history${query ? `?${query}` : ''}`,
+  )
+}
+
+export function getKnowledgeNodes(params?: {
+  nodeType?: KnowledgeNodeType
+  status?: KnowledgeNodeStatus
+  keyword?: string
+}): Promise<KnowledgeNode[]> {
+  const search = new URLSearchParams()
+  if (params?.nodeType) search.set('nodeType', params.nodeType)
+  if (params?.status) search.set('status', params.status)
+  if (params?.keyword) search.set('keyword', params.keyword)
+  const query = search.toString()
+  return adminFetch<KnowledgeNode[]>(
+    `/api/private/learning/knowledge/nodes${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function createKnowledgeNode(payload: KnowledgeNodePayload): Promise<KnowledgeNode> {
+  return adminFetch<KnowledgeNode>('/api/private/learning/knowledge/nodes', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateKnowledgeNode(
+  id: number,
+  payload: Partial<KnowledgeNodePayload>,
+): Promise<KnowledgeNode> {
+  return adminFetch<KnowledgeNode>(`/api/private/learning/knowledge/nodes/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteKnowledgeNode(id: number): Promise<{ id: number }> {
+  return adminFetch<{ id: number }>(`/api/private/learning/knowledge/nodes/${id}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getKnowledgeEdges(params?: {
+  edgeType?: KnowledgeEdgeType
+  sourceNodeId?: number
+  targetNodeId?: number
+}): Promise<KnowledgeEdge[]> {
+  const search = new URLSearchParams()
+  if (params?.edgeType) search.set('edgeType', params.edgeType)
+  if (params?.sourceNodeId) search.set('sourceNodeId', String(params.sourceNodeId))
+  if (params?.targetNodeId) search.set('targetNodeId', String(params.targetNodeId))
+  const query = search.toString()
+  return adminFetch<KnowledgeEdge[]>(
+    `/api/private/learning/knowledge/edges${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function createKnowledgeEdge(payload: KnowledgeEdgePayload): Promise<KnowledgeEdge> {
+  return adminFetch<KnowledgeEdge>('/api/private/learning/knowledge/edges', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateKnowledgeEdge(
+  id: number,
+  payload: Partial<KnowledgeEdgePayload>,
+): Promise<KnowledgeEdge> {
+  return adminFetch<KnowledgeEdge>(`/api/private/learning/knowledge/edges/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteKnowledgeEdge(id: number): Promise<{ id: number }> {
+  return adminFetch<{ id: number }>(`/api/private/learning/knowledge/edges/${id}`, {
+    method: 'DELETE',
+  })
+}
+
+export function initializeKnowledgeGraph(
+  payload?: KnowledgeInitializePayload,
+): Promise<KnowledgeInitializeResult> {
+  return adminFetch<KnowledgeInitializeResult>('/api/private/learning/knowledge/initialize', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  })
+}
+
+export function getKnowledgeSummary(): Promise<KnowledgeSummary> {
+  return adminFetch<KnowledgeSummary>('/api/private/learning/knowledge/summary', {
+    cache: 'no-store',
+  })
+}
+
+export function getKnowledgeGoalGraph(goalId: number): Promise<KnowledgeGoalGraph> {
+  return adminFetch<KnowledgeGoalGraph>(`/api/private/learning/knowledge/goals/${goalId}/graph`, {
+    cache: 'no-store',
+  })
+}
+
+export function getKnowledgeGoalNextPath(goalId: number): Promise<KnowledgeGoalNextPath> {
+  return adminFetch<KnowledgeGoalNextPath>(`/api/private/learning/knowledge/goals/${goalId}/next-path`, {
+    cache: 'no-store',
+  })
+}
+
+export function getKnowledgeSuggestions(params?: {
+  status?: KnowledgeSuggestionStatus
+  suggestionType?: KnowledgeSuggestionType
+  goalId?: number
+  conversationId?: number
+}): Promise<KnowledgeSuggestion[]> {
+  const search = new URLSearchParams()
+  if (params?.status) search.set('status', params.status)
+  if (params?.suggestionType) search.set('suggestionType', params.suggestionType)
+  if (params?.goalId) search.set('goalId', String(params.goalId))
+  if (params?.conversationId) search.set('conversationId', String(params.conversationId))
+  const query = search.toString()
+  return adminFetch<KnowledgeSuggestion[]>(
+    `/api/private/learning/knowledge/suggestions${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function acceptKnowledgeSuggestion(
+  id: number,
+  payload?: { editedPayload?: Record<string, unknown>; note?: string },
+): Promise<KnowledgeSuggestionAcceptResult> {
+  return adminFetch<KnowledgeSuggestionAcceptResult>(
+    `/api/private/learning/knowledge/suggestions/${id}/accept`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
+  )
+}
+
+export function rejectKnowledgeSuggestion(
+  id: number,
+  payload?: { reason?: string },
+): Promise<{ id: number; status: 'rejected'; resolvedAt: string }> {
+  return adminFetch<{ id: number; status: 'rejected'; resolvedAt: string }>(
+    `/api/private/learning/knowledge/suggestions/${id}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
   )
 }

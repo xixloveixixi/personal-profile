@@ -26,10 +26,6 @@ export function Navigation() {
           <Link href="/daily" className="font-medium text-accent-gray">
             Daily
           </Link>
-          <span className="text-accent-gray">|</span>
-          <Link href="/admin/login" className="font-medium text-accent-gray">
-            Background
-          </Link>
         </div>
       </div>
     </nav>

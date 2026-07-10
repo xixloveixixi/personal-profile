@@ -9,6 +9,15 @@ import { getLearningProfile, getLearningGoals } from '@/lib/api/private'
 import type { LearningProfile, LearningGoal } from '@/lib/api/private'
 import { ApiError } from '@/lib/api/client'
 
+const PROFILE_FIELDS: Array<{ label: string; key: keyof LearningProfile }> = [
+  { label: '目标岗位', key: 'targetRole' },
+  { label: '背景摘要', key: 'backgroundSummary' },
+  { label: '技能摘要', key: 'skillSummary' },
+  { label: '弱点摘要', key: 'weaknessSummary' },
+  { label: '学习偏好', key: 'learningPreference' },
+  { label: '简历快照', key: 'resumeSnapshot' },
+]
+
 export default function LearningDashboardPage() {
   const [profile, setProfile] = useState<LearningProfile | null>(null)
   const [goals, setGoals] = useState<LearningGoal[]>([])
@@ -47,9 +56,15 @@ export default function LearningDashboardPage() {
         style={{ marginBottom: 24 }}
       >
         {profile ? (
-          <Space direction="vertical" size={4}>
-            <Typography.Text><strong>目标岗位：</strong>{profile.targetRole || '-'}</Typography.Text>
-            <Typography.Text><strong>技能摘要：</strong>{profile.skillSummary || '-'}</Typography.Text>
+          <Space direction="vertical" size={10} className="w-full">
+            {PROFILE_FIELDS.map((field) => (
+              <div key={field.key} className="grid gap-1 md:grid-cols-[88px_minmax(0,1fr)]">
+                <Typography.Text strong>{field.label}</Typography.Text>
+                <Typography.Paragraph className="!mb-0 whitespace-pre-wrap break-words text-slate-700">
+                  {profile[field.key] || '-'}
+                </Typography.Paragraph>
+              </div>
+            ))}
           </Space>
         ) : (
           <Typography.Text type="secondary">暂无学习画像，点击右上角编辑</Typography.Text>

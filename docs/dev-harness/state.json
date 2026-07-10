@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "harnessMode": "lightweight",
-  "currentStage": "阶段 11 Learning Coach 体验增强（FB-8）",
-  "currentFsmState": "done",
+  "currentStage": "阶段 12 私有学习知识图谱（FB-9）",
+  "currentFsmState": "contract",
   "stagePlanPath": "docs/dev-harness/stage-plan.md",
   "apiContractPath": "docs/dev-harness/api-contract.md",
   "schemaPath": "docs/dev-harness/schema.md",

@@ -1,7 +1,7 @@
 # API 契约文档
 
 > 业务后端开发前必须先在此文件中冻结接口契约。
-> 当前阶段：Stage 11 / FB-8 Learning Coach 体验增强 — 不新增业务契约（沿用 Stage 9-10 Agent 对话契约）。
+> 当前阶段：Stage 12 / FB-9 私有学习知识图谱 — 冻结知识图谱私有接口契约。
 > 权威源：`tech_design/ai-learning-platform/SDD-AI学习规划与成长记录平台.md` 第 9 章。
 > 本文件是"将进入实现"的子集，必须先于 handler 代码存在。
 
@@ -896,6 +896,36 @@
 - **关联表**：`agent_conversation`。
 - **备注**：按 `updated_at DESC` 返回。
 
+#### GET /api/private/agent/conversations/:id/history
+
+- **作用**：通过 Go 后端代理获取指定对话历史，供前端历史回放使用。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | id | int | 是 | path，对话 ID |
+  | limit | int | 否 | query，默认 100，最大 100 |
+  | before_id | int | 否 | query，只返回该消息 ID 之前的更早消息 |
+- **成功响应 data**：
+  ```json
+  {
+    "messages": [
+      {
+        "id": 1,
+        "role": "user",
+        "content": "帮我生成一个学习计划",
+        "toolCalls": null,
+        "createdAt": "2026-06-07T10:00:00Z"
+      }
+    ],
+    "hasMore": false,
+    "nextBeforeId": 1
+  }
+  ```
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50200` / `50000`。
+- **关联表**：`agent_conversation`、`agent_message`。
+- **备注**：Go 先校验对话归属，再透传到 Python `/api/chat/history/:conversation_id`，避免前端历史回放直接跨域访问 `localhost:8000`。
+
 #### DELETE /api/private/agent/conversations/:id
 
 - **作用**：删除对话（物理删除）。
@@ -1036,9 +1066,507 @@
 - **关联表**：`portfolio_project`。
 - **备注**：GORM 软删，写入 `deleted_at`。
 
+## 已冻结接口（Stage 12 / FB-9：私有学习知识图谱）
+
+> 状态：✅ 已冻结于 2026-06-24。下列接口允许进入 Gate D 编码。
+> 设计定位：知识图谱是 Learning Coach 的统一上下文层和关系层，不替代 `learning_goal`、`learning_plan`、`learning_task`、`public_skill`、`portfolio_project` 等业务真源表。
+
+### 真源与同步规则
+
+- **业务真源表**：
+  - `learning_goal`：目标主数据真源。
+  - `learning_plan` / `learning_task` / `learning_progress`：学习执行主数据真源。
+  - `public_skill`：技能展示与部分能力证据真源。
+  - `portfolio_project`：项目证据真源。
+- **图谱上下文层**：
+  - `knowledge_node` / `knowledge_edge` 只承担统一关系表达、Agent 检索和解释，不作为原业务数据的唯一真源。
+- **初始化与同步原则**：
+  - 初始化通过 `slug` + `metadata.source` + `metadata.sourceId` 幂等 upsert 节点和关系。
+  - 初始化只新增或更新系统生成节点/关系，不删除用户手工维护的数据。
+  - AI 第一版只读图谱，不直接写入节点和关系。
+  - 第一版不做业务表变更后的自动实时同步；由用户手动触发 `initialize` 进行重建/补齐。
+
+### 节点管理
+
+> 共同要求：Bearer Token + role=owner，否则返回 `40100` / `40300`。
+
+#### GET /api/private/learning/knowledge/nodes
+
+- **作用**：获取知识图谱节点列表。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：query 可选
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | nodeType | string | 否 | `skill/concept/project/goal/weakness/resource` |
+  | status   | string | 否 | `active/archived` |
+  | keyword  | string | 否 | 按 `name` 模糊过滤 |
+- **成功响应 data**：
+  ```json
+  [
+    {
+      "id": 1,
+      "nodeType": "skill",
+      "name": "Go",
+      "slug": "skill-go",
+      "description": "Gin + GORM 后端能力",
+      "status": "active",
+      "masteryLevel": "familiar",
+      "importance": 80,
+      "metadata": {
+        "source": "public_skill",
+        "sourceId": 12
+      },
+      "createdAt": "2026-06-24T10:00:00Z",
+      "updatedAt": "2026-06-24T10:00:00Z"
+    }
+  ]
+  ```
+- **错误码**：`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_node`。
+- **备注**：默认按 `importance DESC, id ASC` 返回。
+
+#### POST /api/private/learning/knowledge/nodes
+
+- **作用**：新增知识图谱节点。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | nodeType     | string | 是 | 枚举：`skill/concept/project/goal/weakness/resource` |
+  | name         | string | 是 | 1-128 字 |
+  | slug         | string | 是 | 稳定标识，1-160 字，仅 `[a-z0-9-]` |
+  | description  | string | 否 | 节点说明 |
+  | status       | string | 否 | `active/archived`，默认 `active` |
+  | masteryLevel | string | 否 | `unknown/learning/familiar/proficient`，默认 `unknown` |
+  | importance   | int    | 否 | 默认 0 |
+  | metadata     | object | 否 | JSON 对象 |
+- **成功响应 data**：新增后的完整节点对象。
+- **错误码**：`40001` 校验失败（必填字段缺失、slug 非法或重复）；`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_node`。
+- **备注**：用户手工新增节点时，`metadata.source` 可为空。
+
+#### PUT /api/private/learning/knowledge/nodes/:id
+
+- **作用**：更新知识图谱节点。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`；body 字段同 POST，全部可选。
+- **成功响应 data**：更新后的完整节点对象。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_node`。
+- **备注**：若更新 `slug` 与同 owner 其他节点冲突，返回 `40001`。
+
+#### DELETE /api/private/learning/knowledge/nodes/:id
+
+- **作用**：删除知识图谱节点（软删）。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`。
+- **成功响应 data**：`{ "id": 1 }`。
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_node`、`knowledge_edge`。
+- **备注**：第一版节点删除后，不强制级联物理删除 edge；实现时需同步软删关联边或在查询层过滤悬挂边。
+
+### 关系管理
+
+> 共同要求：Bearer Token + role=owner，否则返回 `40100` / `40300`。
+
+#### GET /api/private/learning/knowledge/edges
+
+- **作用**：获取知识图谱关系列表。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：query 可选
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | edgeType     | string | 否 | 指定关系类型 |
+  | sourceNodeId | int    | 否 | 按源节点过滤 |
+  | targetNodeId | int    | 否 | 按目标节点过滤 |
+- **成功响应 data**：
+  ```json
+  [
+    {
+      "id": 10,
+      "sourceNodeId": 1,
+      "targetNodeId": 2,
+      "edgeType": "depends_on",
+      "weight": 90,
+      "description": "学习 LangGraph 前先掌握 Python 基础",
+      "metadata": {
+        "source": "manual"
+      },
+      "createdAt": "2026-06-24T10:10:00Z",
+      "updatedAt": "2026-06-24T10:10:00Z"
+    }
+  ]
+  ```
+- **错误码**：`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_edge`。
+- **备注**：默认按 `weight DESC, id ASC` 返回。
+
+#### POST /api/private/learning/knowledge/edges
+
+- **作用**：新增知识图谱关系。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | sourceNodeId | int    | 是 | 源节点 ID |
+  | targetNodeId | int    | 是 | 目标节点 ID |
+  | edgeType     | string | 是 | 枚举：`depends_on/contains/supports_goal/used_in_project/has_weakness/recommended_resource/next_step/proves` |
+  | weight       | int    | 否 | 默认 0 |
+  | description  | string | 否 | 关系说明 |
+  | metadata     | object | 否 | JSON 对象 |
+- **成功响应 data**：新增后的完整关系对象。
+- **错误码**：`40001` 校验失败（节点不存在、source=target、边重复、edgeType 非法）；`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_edge`、`knowledge_node`。
+- **备注**：handler 需校验 source/target 节点都属于当前 owner。
+
+#### PUT /api/private/learning/knowledge/edges/:id
+
+- **作用**：更新知识图谱关系。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`；body 字段同 POST，全部可选。
+- **成功响应 data**：更新后的完整关系对象。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_edge`。
+
+#### DELETE /api/private/learning/knowledge/edges/:id
+
+- **作用**：删除知识图谱关系（软删）。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`。
+- **成功响应 data**：`{ "id": 10 }`。
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_edge`。
+
+### 初始化与 Agent 读取
+
+> 共同要求：Bearer Token + role=owner，否则返回 `40100` / `40300`。
+
+#### POST /api/private/learning/knowledge/initialize
+
+- **作用**：从业务真源表初始化或补齐知识图谱节点和关系。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body，可空；若不空则允许指定来源。
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | sources       | string[] | 否 | `goals/plans/skills/projects` 的子集；默认全量 |
+  | overwriteAuto | bool     | 否 | 是否覆盖系统生成节点/关系字段，默认 `true` |
+- **成功响应 data**：
+  ```json
+  {
+    "nodeSummary": {
+      "created": 4,
+      "updated": 7,
+      "skipped": 2
+    },
+    "edgeSummary": {
+      "created": 6,
+      "updated": 3,
+      "skipped": 1
+    },
+    "sources": ["goals", "skills", "projects"]
+  }
+  ```
+- **错误码**：`40001` 参数非法；`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_node`、`knowledge_edge`、`learning_goal`、`learning_plan`、`learning_task`、`public_skill`、`portfolio_project`。
+- **备注**：
+  - 第一版只从 `learning_goal`、`public_skill`、`portfolio_project` 初始化为必选来源。
+  - `learning_plan` / `learning_task` 仅初始化明显可映射的 `concept` / `resource` 候选，不强制全量转换。
+
+#### GET /api/private/learning/knowledge/summary
+
+- **作用**：获取知识图谱整体摘要，供管理页概览和 Agent 工具读取。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：无。
+- **成功响应 data**：
+  ```json
+  {
+    "nodeCount": 18,
+    "edgeCount": 26,
+    "goalCount": 4,
+    "weaknessCount": 3,
+    "resourceCount": 5,
+    "coverage": {
+      "goalsLinked": 3,
+      "skillsLinked": 7,
+      "projectsLinked": 4
+    }
+  }
+  ```
+- **错误码**：`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_node`、`knowledge_edge`。
+
+#### GET /api/private/learning/knowledge/goals/:goalId/graph
+
+- **作用**：获取某个学习目标的一跳相关子图，供 AI 使用预览和 Agent 工具读取。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `goalId`。
+- **成功响应 data**：
+  ```json
+  {
+    "goal": {
+      "id": 21,
+      "title": "成为 AI Agent 应用工程师"
+    },
+    "nodes": [
+      { "id": 101, "nodeType": "goal", "name": "AI Agent 应用工程师" },
+      { "id": 102, "nodeType": "skill", "name": "Python" },
+      { "id": 103, "nodeType": "project", "name": "personal-profile" }
+    ],
+    "edges": [
+      { "id": 201, "sourceNodeId": 102, "targetNodeId": 101, "edgeType": "supports_goal", "weight": 90 },
+      { "id": 202, "sourceNodeId": 103, "targetNodeId": 102, "edgeType": "proves", "weight": 70 }
+    ],
+    "missingSignals": [
+      "该目标尚未关联 recommended_resource"
+    ]
+  }
+  ```
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`learning_goal`、`knowledge_node`、`knowledge_edge`。
+- **备注**：第一版只返回一跳关系，不展开递归子图。
+
+#### GET /api/private/learning/knowledge/goals/:goalId/next-path
+
+- **作用**：获取某个学习目标的下一步学习路径建议，供 AI 使用预览和 Agent 工具读取。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `goalId`。
+- **成功响应 data**：
+  ```json
+  {
+    "goal": {
+      "id": 21,
+      "title": "成为 AI Agent 应用工程师"
+    },
+    "steps": [
+      {
+        "nodeId": 102,
+        "name": "Python",
+        "nodeType": "skill",
+        "reason": "该技能通过 supports_goal 直接支撑目标，且存在薄弱点关联",
+        "relatedWeaknesses": ["后端 API 基础薄弱"],
+        "recommendedResources": ["FastAPI 官方教程"]
+      }
+    ]
+  }
+  ```
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`learning_goal`、`knowledge_node`、`knowledge_edge`。
+- **备注**：第一版按 `next_step`、`has_weakness`、`recommended_resource`、`weight` 的简单规则排序，不做复杂图算法。
+
+### AI 上下文建议确认流
+
+> 共同要求：Bearer Token + role=owner，否则返回 `40100` / `40300`。
+> 核心约束：AI / Agent 只能创建 `pending` 建议，不能直接写入 `knowledge_node` / `knowledge_edge`。只有用户调用 accept 后，Go 后端才允许把建议转换为正式上下文。
+> 语义分流：建议必须按写入目标拆分，分类优先级为计划 > 目标 > 画像。出现明确时间、频率、周次或任务列表时必须优先生成 `plan_update`；结果导向、职业方向、阶段目标生成 `goal_update`；只有稳定长期特征才允许进入 `context_update/profile_update`。禁止把具体月份计划、周计划、任务列表或短期频率写入 `learningPreference`。
+
+#### GET /api/private/learning/knowledge/suggestions
+
+- **作用**：查询 AI Coach 提出的上下文待确认建议。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：query 可选
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | status | string | 否 | `pending/accepted/rejected/expired`，默认 `pending` |
+  | suggestionType | string | 否 | `weakness/resource/context_update/edge/goal_update/plan_update` |
+  | goalId | int | 否 | 按学习目标过滤 |
+  | conversationId | int | 否 | 按来源对话过滤 |
+- **成功响应 data**：
+  ```json
+  [
+    {
+      "id": 301,
+      "suggestionType": "weakness",
+      "status": "pending",
+      "goalId": 21,
+      "sourceConversationId": 88,
+      "sourceMessageId": 991,
+      "title": "你可能卡在 Graph-RAG 的评估方式",
+      "description": "AI 根据刚才的对话判断，你对如何验证 Graph-RAG 效果还缺少明确方法。",
+      "payload": {
+        "targetNode": {
+          "type": "weakness",
+          "name": "Graph-RAG 效果评估不清楚"
+        },
+        "edge": {
+          "type": "has_weakness",
+          "goalId": 21
+        }
+      },
+      "reason": "用户连续追问如何验收 Graph-RAG，但没有已有验证指标。",
+      "createdAt": "2026-07-04T12:00:00Z",
+      "updatedAt": "2026-07-04T12:00:00Z",
+      "resolvedAt": null
+    }
+  ]
+  ```
+- **错误码**：`40001` 参数非法；`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_suggestion`。
+- **备注**：默认按 `created_at DESC, id DESC` 返回；第一版可不分页，若数量增长再补分页。
+
+#### POST /api/private/learning/knowledge/suggestions
+
+- **作用**：创建 AI 上下文待确认建议。该接口面向 AI Coach / Agent 工具和前端建议草稿，不会写入正式图谱。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | suggestionType | string | 是 | `weakness/resource/context_update/edge/goal_update/plan_update` |
+  | goalId | int | 否 | 关联学习目标 |
+  | sourceConversationId | int | 否 | 来源对话 ID |
+  | sourceMessageId | int | 否 | 来源消息 ID |
+  | title | string | 是 | 1-128 字，用户可读标题 |
+  | description | string | 否 | 用户可读说明 |
+  | payload | object | 是 | 确认后要写入的结构化内容 |
+  | reason | string | 否 | AI 给出建议的依据 |
+- **成功响应 data**：
+  ```json
+  {
+    "id": 301,
+    "suggestionType": "weakness",
+    "status": "pending",
+    "goalId": 21,
+    "title": "你可能卡在 Graph-RAG 的评估方式",
+    "description": "AI 根据刚才的对话判断，你对如何验证 Graph-RAG 效果还缺少明确方法。",
+    "payload": {
+      "targetNode": {
+        "type": "weakness",
+        "name": "Graph-RAG 效果评估不清楚"
+      }
+    },
+    "reason": "用户连续追问如何验收 Graph-RAG，但没有已有验证指标。",
+    "createdAt": "2026-07-04T12:00:00Z",
+    "updatedAt": "2026-07-04T12:00:00Z",
+    "resolvedAt": null
+  }
+  ```
+- **错误码**：`40001` 校验失败（类型非法、标题为空、payload 为空、重复建议）；`40100` / `40300` / `50000`。
+- **关联表**：`knowledge_suggestion`、可选校验 `learning_goal`、`agent_conversation`、`agent_message`。
+- **备注**：
+  - 服务端必须根据规范化后的 `owner_id + goal_id + suggestion_type + payload` 计算 `dedupe_key`，不信任客户端传入 dedupe 值。
+  - 若相同 `dedupe_key` 已存在，第一版固定返回 `40001`，避免前端误以为创建成功。
+  - Agent 工具只能调用该接口创建 `pending` 建议，不得调用节点/关系写接口。
+  - 同一次对话允许创建多条 pending 建议。例如用户表达“秋招后端岗冲刺 + 7 月每周安排”时，应拆成一条 `goal_update` 和一条 `plan_update`，不能用单个 `context_update` 兜底。
+  - `context_update` 第一版只支持学习画像更新建议，payload 必须符合：
+    ```json
+    {
+      "target": "learning_profile",
+      "updateType": "profile_update",
+      "patch": {
+        "learningPreference": "项目驱动实战、面试导向",
+        "skillSummary": "React + Go + LangGraph 项目实践"
+      }
+    }
+    ```
+  - `patch` 只允许包含 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`；不允许任意字段、任意长期记忆或整条画像替换。
+  - `goal_update` payload 必须符合：
+    ```json
+    {
+      "target": "learning_goal",
+      "updateType": "goal_update",
+      "goal": {
+        "title": "秋招后端岗冲刺",
+        "description": "Go 主学，Java 辅学，结合实习代码阅读补齐工程能力",
+        "goalType": "interview",
+        "priority": 1,
+        "deadline": "2026-09-01",
+        "status": "active"
+      }
+    }
+    ```
+  - `goal` 只允许包含 `title`、`description`、`goalType`、`priority`、`deadline`、`status`；若请求字段 `goalId` 有值，accept 更新该目标，否则创建新目标。目标进度不再落库，由绑定学习计划状态聚合目标状态。
+  - `plan_update` payload 必须符合：
+    ```json
+    {
+      "target": "learning_plan",
+      "updateType": "plan_update",
+      "plan": {
+        "goalId": 21,
+        "title": "2026 年 7 月秋招学习计划",
+        "description": "周中每天 2h，实习间隙读 Java 代码",
+        "source": "ai_generated",
+        "status": "draft",
+        "startDate": "2026-07-01",
+        "endDate": "2026-07-31"
+      },
+      "tasks": [
+        { "title": "W1 Go 并发", "taskType": "learning", "estimatedMinutes": 600, "sortOrder": 1 },
+        { "title": "W2 MySQL", "taskType": "learning", "estimatedMinutes": 600, "sortOrder": 2 },
+        { "title": "W3 Agent", "taskType": "learning", "estimatedMinutes": 600, "sortOrder": 3 },
+        { "title": "W4 后端实战整合", "taskType": "practice", "estimatedMinutes": 600, "sortOrder": 4 }
+      ]
+    }
+    ```
+  - `plan` 只允许包含 `goalId`、`title`、`description`、`source`、`status`、`startDate`、`endDate`；`tasks` 只允许包含 `title`、`description`、`taskType`、`status`、`priority`、`estimatedMinutes`、`dueDate`、`sortOrder`。`tasks` 可为空；非空时 accept 创建关联 `learning_task`。
+
+#### POST /api/private/learning/knowledge/suggestions/:id/accept
+
+- **作用**：用户确认 AI 建议，并由后端将建议转换为正式上下文。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`；JSON Body 可选
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | editedPayload | object | 否 | 用户编辑后的结构化内容；不传则使用原 `payload` |
+  | note | string | 否 | 用户确认备注 |
+- **成功响应 data**：
+  ```json
+  {
+    "id": 301,
+    "status": "accepted",
+    "resolvedAt": "2026-07-04T12:10:00Z",
+    "applied": {
+      "nodes": [
+        { "id": 401, "nodeType": "weakness", "name": "Graph-RAG 效果评估不清楚" }
+      ],
+      "edges": [
+        { "id": 501, "edgeType": "has_weakness", "sourceNodeId": 101, "targetNodeId": 401 }
+      ],
+      "profileUpdates": [],
+      "goal": null,
+      "plan": null,
+      "tasks": []
+    }
+  }
+  ```
+- **错误码**：`40001` 建议状态不是 `pending`、payload 非法或转换失败；`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_suggestion`、`knowledge_node`、`knowledge_edge`、`learning_profile`、`learning_goal`、`learning_plan`、`learning_task`。
+- **备注**：
+  - accept 必须在事务中执行：读取 pending 建议、应用 `editedPayload`、写正式上下文、更新建议状态。
+  - `weakness` / `resource` 第一版转换为节点 + 目标关系。
+  - `context_update` 第一版只支持 `target=learning_profile` 且 `updateType=profile_update`；后端必须校验白名单字段后 patch/merge 到当前 `learning_profile`。
+  - 学习画像白名单字段为 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。未出现在 patch 中的字段保持不变。
+  - `context_update` 的其他 target / updateType / 非白名单字段仍返回 `40001`，避免任意长期记忆或任意画像字段落库。
+  - `goal_update` 只支持 `target=learning_goal` 且 `updateType=goal_update`；后端必须校验字段白名单和当前 owner 目标归属。若建议带 `goalId` 则更新已有目标，否则创建新目标。
+  - `plan_update` 只支持 `target=learning_plan` 且 `updateType=plan_update`；后端必须校验字段白名单、`goalId` 归属和任务字段。确认后创建或更新学习计划，并可创建关联任务。
+  - 前端展示类型文案：`goal_update` 为“更新学习目标”，`plan_update` 为“新增学习计划”，`context_update/profile_update` 为“更新学习画像”。
+  - `edge` 第一版只允许连接当前 owner 已存在节点，不自动创建未知节点。
+
+#### POST /api/private/learning/knowledge/suggestions/:id/reject
+
+- **作用**：用户忽略或拒绝 AI 建议，保留拒绝状态以避免重复推荐。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：path `id`；JSON Body 可选
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | reason | string | 否 | 用户拒绝原因或备注 |
+- **成功响应 data**：
+  ```json
+  {
+    "id": 301,
+    "status": "rejected",
+    "resolvedAt": "2026-07-04T12:12:00Z"
+  }
+  ```
+- **错误码**：`40001` 建议状态不是 `pending`；`40100` / `40300` / `40400` / `50000`。
+- **关联表**：`knowledge_suggestion`。
+- **备注**：reject 不删除记录，不写正式上下文；相同 `dedupe_key` 后续不得再次创建 pending 建议，除非用户主动清理或重新打开建议。
+
 ## 变更记录
 
 | 日期 | 变更 | 触发原因 |
 |------|------|----------|
 | 2026-05-17 | 初始化文件，纳入 Stage 1 已冻结接口 | Harness 优化 P0 |
 | 2026-05-19 | 冻结 Stage 2 全部公开读 + owner 写接口（profile / contacts / skills / site-config）；将 site-config 路径从候选清单的 `/api/site/config` 修正为 SDD 9.3 的 `/api/public/site-config`；admin 写路径统一到 `/api/admin/site-config(/:key)`；明确 Stage 2 owner 校验降级为"有效 Token" | Stage 2 Day 2 进入 Gate B |
+| 2026-06-24 | 冻结 Stage 12 私有学习知识图谱节点/关系 CRUD、初始化、summary、goal graph、next path 契约；确认图谱是上下文层而非业务真源，AI 第一版只读 | Stage 12 Day 1 进入 Gate B |
+| 2026-07-04 | 冻结 Stage 12 AI 上下文建议确认流接口：suggestions 查询/创建/接受/拒绝；确认 AI 只能创建 pending 建议，accept 后才写正式上下文 | Stage 12 Day 7 进入 Gate B |
+| 2026-07-05 | 补充 `context_update/profile_update` 契约：用户确认后仅允许 patch `learning_profile` 白名单字段，不支持任意长期记忆或任意字段写入 | Stage 12 Day 11 画像更新建议边界冻结 |
+| 2026-07-07 | 补充建议语义分流契约：新增 `goal_update` / `plan_update`，确认后分别写 `learning_goal` 与 `learning_plan` / `learning_task`，禁止将短期计划塞进 `learningPreference` | Stage 12 语义分流设计补充 |

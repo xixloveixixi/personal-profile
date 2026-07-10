@@ -486,9 +486,149 @@
 - 不做用户注册接口 / 多用户体系。
 - 不做 `portfolio_project_tech` 子表（technologies 用 JSON 字段存储）。
 
+## 已冻结表（Stage 12 / FB-9：私有学习知识图谱）
+
+> 状态：✅ 已冻结于 2026-06-24。
+> 设计文档：`docs/superpowers/specs/2026-06-15-learning-knowledge-graph-design.md`。
+
+### knowledge_node
+
+- **用途**：学习知识图谱节点，表达技能、知识点、项目、目标、薄弱点和资源等可被 AI Coach 读取的结构化上下文。
+- **DDL**：
+  ```sql
+  CREATE TABLE knowledge_node (
+    id             BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id       BIGINT UNSIGNED NOT NULL              COMMENT '所属用户，FK sys_user.id',
+    node_type      VARCHAR(32)     NOT NULL              COMMENT 'skill/concept/project/goal/weakness/resource',
+    name           VARCHAR(128)    NOT NULL              COMMENT '节点名称',
+    slug           VARCHAR(160)    NOT NULL              COMMENT '稳定标识，用于初始化幂等 upsert',
+    description    TEXT            NULL                  COMMENT '节点说明',
+    status         VARCHAR(32)     NOT NULL DEFAULT 'active' COMMENT 'active/archived',
+    mastery_level  VARCHAR(32)     NOT NULL DEFAULT 'unknown' COMMENT 'unknown/learning/familiar/proficient',
+    importance     INT             NOT NULL DEFAULT 0    COMMENT '重要度，数值越大越优先',
+    metadata       JSON            NULL                  COMMENT '扩展元数据，如来源表、来源 ID、外部链接',
+    created_at     DATETIME(3)     NOT NULL,
+    updated_at     DATETIME(3)     NOT NULL,
+    deleted_at     DATETIME(3)     NULL,
+    UNIQUE KEY uk_owner_slug (owner_id, slug),
+    KEY idx_owner_type_status (owner_id, node_type, status),
+    KEY idx_owner_importance (owner_id, importance),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='学习知识图谱节点';
+  ```
+- **索引**：
+  - `uk_owner_slug(owner_id, slug)`：支撑初始化幂等 upsert，避免重复造节点。
+  - `idx_owner_type_status(owner_id, node_type, status)`：支撑节点管理页按类型和状态筛选。
+  - `idx_owner_importance(owner_id, importance)`：支撑摘要与推荐路径按重要度排序。
+  - `idx_deleted_at`：GORM 软删除查询过滤。
+- **枚举约定**：
+  - `node_type`：`skill` / `concept` / `project` / `goal` / `weakness` / `resource`。
+  - `status`：`active` / `archived`。
+  - `mastery_level`：`unknown` / `learning` / `familiar` / `proficient`。
+- **关联接口**：`GET/POST/PUT/DELETE /api/private/learning/knowledge/nodes`、`POST /api/private/learning/knowledge/initialize`、`GET /api/private/learning/knowledge/summary`、`GET /api/private/learning/knowledge/goals/:goalId/graph`、`GET /api/private/learning/knowledge/goals/:goalId/next-path`。
+- **备注**：
+  - `metadata` 可记录 `{ "source": "learning_goal", "sourceId": 1 }`、项目链接或资源链接，第一版不对 JSON 内容做强 schema。
+  - AI 第一版只读此表，不直接写入节点。
+
+### knowledge_edge
+
+- **用途**：学习知识图谱关系，表达节点之间的依赖、包含、支撑目标、项目证明、下一步学习等关系。
+- **DDL**：
+  ```sql
+  CREATE TABLE knowledge_edge (
+    id              BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id        BIGINT UNSIGNED NOT NULL              COMMENT '所属用户，FK sys_user.id',
+    source_node_id  BIGINT UNSIGNED NOT NULL              COMMENT '源节点 ID，应用层关联 knowledge_node.id',
+    target_node_id  BIGINT UNSIGNED NOT NULL              COMMENT '目标节点 ID，应用层关联 knowledge_node.id',
+    edge_type       VARCHAR(64)     NOT NULL              COMMENT 'depends_on/contains/supports_goal/used_in_project/has_weakness/recommended_resource/next_step/proves',
+    weight          INT             NOT NULL DEFAULT 0    COMMENT '权重，数值越大越优先',
+    description     TEXT            NULL                  COMMENT '关系说明',
+    metadata        JSON            NULL                  COMMENT '扩展元数据',
+    created_at      DATETIME(3)     NOT NULL,
+    updated_at      DATETIME(3)     NOT NULL,
+    deleted_at      DATETIME(3)     NULL,
+    UNIQUE KEY uk_owner_edge (owner_id, source_node_id, target_node_id, edge_type),
+    KEY idx_owner_source (owner_id, source_node_id, edge_type),
+    KEY idx_owner_target (owner_id, target_node_id, edge_type),
+    KEY idx_owner_type_weight (owner_id, edge_type, weight),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='学习知识图谱关系';
+  ```
+- **索引**：
+  - `uk_owner_edge(owner_id, source_node_id, target_node_id, edge_type)`：避免同一关系重复写入，支撑初始化幂等。
+  - `idx_owner_source(owner_id, source_node_id, edge_type)`：支撑从目标或概念向外查一跳子图。
+  - `idx_owner_target(owner_id, target_node_id, edge_type)`：支撑反查某目标的支撑技能、项目证据和薄弱点。
+  - `idx_owner_type_weight(owner_id, edge_type, weight)`：支撑推荐路径按关系类型和权重排序。
+  - `idx_deleted_at`：GORM 软删除查询过滤。
+- **枚举约定**：
+  - `edge_type`：`depends_on` / `contains` / `supports_goal` / `used_in_project` / `has_weakness` / `recommended_resource` / `next_step` / `proves`。
+- **关联接口**：`GET/POST/PUT/DELETE /api/private/learning/knowledge/edges`、`GET /api/private/learning/knowledge/goals/:goalId/graph`、`GET /api/private/learning/knowledge/goals/:goalId/next-path`。
+- **备注**：
+  - 第一版不建 DB 外键，沿用项目现有“应用层约束”策略，降低迁移成本。
+  - 第一版目标子图最多查询一跳关系，二跳或复杂图算法后续再扩展。
+
+### knowledge_suggestion
+
+- **用途**：AI Coach 从对话、计划生成或上下文分析中提出的待确认上下文建议。该表只保存 AI 推断和候选写入内容，不直接代表已确认事实；用户确认后才允许后端写入 `knowledge_node` / `knowledge_edge`、`learning_profile` 白名单字段、`learning_goal` 或 `learning_plan` / `learning_task`。
+- **DDL**：
+  ```sql
+  CREATE TABLE knowledge_suggestion (
+    id                       BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id                 BIGINT UNSIGNED NOT NULL              COMMENT '所属用户，FK sys_user.id',
+    suggestion_type          VARCHAR(64)     NOT NULL              COMMENT 'weakness/resource/context_update/edge/goal_update/plan_update',
+    status                   VARCHAR(32)     NOT NULL DEFAULT 'pending' COMMENT 'pending/accepted/rejected/expired',
+    goal_id                  BIGINT UNSIGNED NULL                  COMMENT '关联 learning_goal.id，可空',
+    source_conversation_id   BIGINT UNSIGNED NULL                  COMMENT '来源 agent_conversation.id，可空',
+    source_message_id        BIGINT UNSIGNED NULL                  COMMENT '来源 agent_message.id，可空',
+    title                    VARCHAR(128)    NOT NULL              COMMENT '面向用户的建议标题',
+    description              TEXT            NULL                  COMMENT '面向用户的建议说明',
+    payload                  JSON            NOT NULL              COMMENT '确认后要写入的结构化内容',
+    reason                   TEXT            NULL                  COMMENT 'AI 给出该建议的依据',
+    dedupe_key               VARCHAR(191)    NOT NULL              COMMENT '去重键，避免同一上下文重复建议',
+    created_at               DATETIME(3)     NOT NULL,
+    updated_at               DATETIME(3)     NOT NULL,
+    resolved_at              DATETIME(3)     NULL                  COMMENT '确认、拒绝或过期时间',
+    deleted_at               DATETIME(3)     NULL,
+    UNIQUE KEY uk_owner_dedupe (owner_id, dedupe_key),
+    KEY idx_owner_status_created (owner_id, status, created_at),
+    KEY idx_owner_goal_status (owner_id, goal_id, status),
+    KEY idx_owner_source (owner_id, source_conversation_id, source_message_id),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI 教练上下文待确认建议';
+  ```
+- **索引**：
+  - `uk_owner_dedupe(owner_id, dedupe_key)`：避免同一 owner 下重复建议；被拒绝建议保留为 `rejected`，同一 `dedupe_key` 不再重复创建 pending。
+  - `idx_owner_status_created(owner_id, status, created_at)`：支撑待确认建议列表按状态和创建时间查询。
+  - `idx_owner_goal_status(owner_id, goal_id, status)`：支撑目标详情页查询相关待确认建议。
+  - `idx_owner_source(owner_id, source_conversation_id, source_message_id)`：支撑从 AI Coach 对话回溯建议来源。
+  - `idx_deleted_at`：GORM 软删除查询过滤。
+- **枚举约定**：
+  - `suggestion_type`：`weakness` / `resource` / `context_update` / `edge` / `goal_update` / `plan_update`。
+  - `status`：`pending` / `accepted` / `rejected` / `expired`。
+- **payload 约定**：
+  - **语义分流优先级**：计划 > 目标 > 画像。出现明确时间、频率、周次或任务列表时必须优先生成 `plan_update`；只有稳定长期特征才进入 `context_update/profile_update`，禁止把具体月份计划、周计划或任务列表塞进 `learningPreference`。
+  - `weakness`：描述目标或技能上的卡点，确认后可写入 `knowledge_node(node_type=weakness)` 和 `has_weakness` 关系。
+  - `resource`：描述推荐资料，确认后可写入 `knowledge_node(node_type=resource)` 和 `recommended_resource` 关系。
+  - `context_update`：第一版只支持画像更新建议，payload 必须是 `{ "target": "learning_profile", "updateType": "profile_update", "patch": { ... } }`；确认后只允许 patch `learning_profile` 白名单字段。
+  - `edge`：描述两个既有上下文节点之间的新关系，确认后可写入 `knowledge_edge`。
+  - `goal_update`：描述学习目标新增或更新，payload 必须是 `{ "target": "learning_goal", "updateType": "goal_update", "goal": { ... } }`；`goal` 只允许 `title`、`description`、`goalType`、`priority`、`deadline`、`status`。若建议本身带 `goal_id`，确认后更新该目标；否则创建新目标。
+  - `plan_update`：描述学习计划新增或更新，payload 必须是 `{ "target": "learning_plan", "updateType": "plan_update", "plan": { ... }, "tasks": [ ... ] }`；`plan` 只允许 `goalId`、`title`、`description`、`source`、`status`、`startDate`、`endDate`，`tasks` 只允许 `title`、`description`、`taskType`、`status`、`priority`、`estimatedMinutes`、`dueDate`、`sortOrder`。确认后写入 `learning_plan`，并可创建关联 `learning_task`。
+- **关联接口**：`GET/POST /api/private/learning/knowledge/suggestions`、`POST /api/private/learning/knowledge/suggestions/:id/accept`、`POST /api/private/learning/knowledge/suggestions/:id/reject`。
+- **备注**：
+  - AI / Agent 只能创建 `pending` 建议，不能直接写 `knowledge_node` / `knowledge_edge`。
+  - `accept` 动作由 Go 后端在事务中将建议转换为正式上下文，并将 `status` 改为 `accepted`。
+  - `context_update/profile_update` 的白名单字段固定为 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`；非白名单字段、非 `learning_profile` target、非 `profile_update` updateType 必须拒绝。
+  - `goal_update` / `plan_update` 必须独立成卡片展示，前端文案分别为“更新学习目标 / 新增学习计划”。同一次对话中若同时出现目标和计划，允许拆成两张待确认建议。
+  - `reject` 动作只标记 `rejected` 和 `resolved_at`，不删除记录，避免同一建议反复出现。
+  - `dedupe_key` 由服务端根据 `owner_id + goal_id + suggestion_type + payload` 规范化后计算，客户端传入值仅作参考或忽略。
+
 ## 变更记录
 
 | 日期 | 变更 | 触发原因 |
 |------|------|----------|
 | 2026-05-17 | 初始化文件，列出 Stage 2 候选表清单 | Harness 优化 P0 |
 | 2026-05-19 | 冻结 4 张公开表 DDL；将 SDD 10.1 的 `deleted` 统一为 `deleted_at`（GORM 习惯）；明确 Stage 2 单 owner 模型下 `owner_id` 固定为 1；Stage 2 暂不落地 `created_by` / `updated_by` | Stage 2 Day 2 进入 Gate B |
+| 2026-06-24 | 冻结 `knowledge_node` / `knowledge_edge` 两张私有学习知识图谱表；确认 MySQL 表结构表达图谱、不引入图数据库，AI 第一版只读图谱 | Stage 12 Day 1 进入 Gate B |
+| 2026-07-04 | 冻结 `knowledge_suggestion` 待确认建议表；确认 AI 只能创建 pending 建议，用户确认后才写入正式上下文 | Stage 12 Day 7 建议确认流进入 Gate B |
+| 2026-07-05 | 补充 `context_update/profile_update` payload 约定：确认后只 patch `learning_profile` 已冻结字段，不引入新表或新字段 | Stage 12 Day 11 画像更新建议契约补充 |
+| 2026-07-07 | 补充建议语义分流：新增 `goal_update` / `plan_update` 建议类型，明确计划 > 目标 > 画像的分类优先级和写入边界 | Stage 12 语义分流设计补充 |

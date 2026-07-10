@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
 import {
+  Alert,
   Avatar,
   Button,
   Empty,
@@ -10,6 +11,7 @@ import {
   Popconfirm,
   Skeleton,
   Spin,
+  Tag,
   Typography,
   message,
   Input,
@@ -22,19 +24,47 @@ import {
   UserOutlined,
 } from '@ant-design/icons'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import {
+  acceptKnowledgeSuggestion,
   deleteAgentConversation,
   getAgentConversationHistory,
   getAgentConversations,
+  getKnowledgeSuggestions,
+  rejectKnowledgeSuggestion,
 } from '@/lib/api/private'
-import type { AgentConversation, AgentHistoryMessage } from '@/lib/api/private'
+import { normalizeInlineTable } from '@/lib/markdown/normalize'
+import type {
+  AgentConversation,
+  AgentHistoryMessage,
+  KnowledgeSuggestion,
+  KnowledgeSuggestionType,
+} from '@/lib/api/private'
 import { ApiError } from '@/lib/api/client'
 import { readAdminAuthCookie, useAuthStore } from '@/lib/stores/auth'
 
 const { Sider, Content } = Layout
 const AGENT_BASE = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? 'http://localhost:8000'
 const HISTORY_PAGE_SIZE = 100
+
+const SUGGESTION_TYPE_LABELS: Record<KnowledgeSuggestionType, string> = {
+  weakness: '卡点',
+  resource: '资料',
+  context_update: '更新学习画像',
+  edge: '关联',
+  goal_update: '更新学习目标',
+  plan_update: '新增学习计划',
+}
+
+const SUGGESTION_TYPE_COLORS: Record<KnowledgeSuggestionType, string> = {
+  weakness: 'orange',
+  resource: 'blue',
+  context_update: 'purple',
+  edge: 'cyan',
+  goal_update: 'green',
+  plan_update: 'geekblue',
+}
 
 type ChatMessageStatus = 'idle' | 'sending' | 'streaming' | 'done' | 'error'
 
@@ -98,11 +128,92 @@ function mergeMessagesById(messages: ChatMessage[]): ChatMessage[] {
   return merged
 }
 
+function getSuggestionTypeLabel(type: KnowledgeSuggestionType) {
+  return SUGGESTION_TYPE_LABELS[type] ?? '建议'
+}
+
+function summarizeSuggestionPayload(suggestion: KnowledgeSuggestion): string {
+  if (suggestion.suggestionType === 'goal_update') {
+    const goal = suggestion.payload.goal
+    if (goal && typeof goal === 'object' && !Array.isArray(goal)) {
+      const title = (goal as { title?: unknown }).title
+      if (typeof title === 'string' && title.trim()) {
+        return `更新学习目标：${title.trim()}`
+      }
+    }
+  }
+
+  if (suggestion.suggestionType === 'plan_update') {
+    const plan = suggestion.payload.plan
+    const tasks = suggestion.payload.tasks
+    if (plan && typeof plan === 'object' && !Array.isArray(plan)) {
+      const title = (plan as { title?: unknown }).title
+      const taskCount = Array.isArray(tasks) ? tasks.length : 0
+      if (typeof title === 'string' && title.trim()) {
+        return `新增学习计划：${title.trim()}${taskCount > 0 ? `（${taskCount} 个任务）` : ''}`
+      }
+    }
+  }
+
+  if (suggestion.suggestionType === 'context_update') {
+    const patch = suggestion.payload.patch
+    if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+      const fields = Object.keys(patch)
+      if (fields.length > 0) {
+        return `更新学习画像：${fields.join('、')}`
+      }
+    }
+
+    const edge = suggestion.payload.edge
+    if (edge && typeof edge === 'object') {
+      const edgeType = (edge as { type?: unknown }).type
+      if (edgeType === 'has_preference') {
+        return '更新学习画像：learningPreference'
+      }
+      if (edgeType === 'has_attribute') {
+        return '更新学习画像：backgroundSummary、skillSummary'
+      }
+    }
+  }
+
+  const targetNode = suggestion.payload.targetNode
+  if (targetNode && typeof targetNode === 'object' && 'name' in targetNode) {
+    const name = (targetNode as { name?: unknown }).name
+    if (typeof name === 'string' && name.trim()) {
+      return name
+    }
+  }
+
+  const profileNote = suggestion.payload.profileNote
+  if (typeof profileNote === 'string' && profileNote.trim()) {
+    return profileNote
+  }
+
+  return '这条对话结论'
+}
+
+function getSuggestionAcceptSuccessText(result: Awaited<ReturnType<typeof acceptKnowledgeSuggestion>>) {
+  if (result.applied.plan) {
+    const taskCount = result.applied.tasks.length
+    return taskCount > 0 ? `已新增学习计划和 ${taskCount} 个任务` : '已新增学习计划'
+  }
+  if (result.applied.goal) {
+    return '已更新学习目标'
+  }
+  if (result.applied.profileUpdates.length > 0) {
+    return '已更新学习画像'
+  }
+  return '已记入 AI 教练可参考的背景'
+}
+
 export default function LearningChatPage() {
   const [conversations, setConversations] = useState<AgentConversation[]>([])
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [suggestions, setSuggestions] = useState<KnowledgeSuggestion[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false)
+  const [suggestionSubmittingId, setSuggestionSubmittingId] = useState<number | null>(null)
   const [conversationId, setConversationId] = useState<number | null>(null)
   const [loadingConversations, setLoadingConversations] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(false)
@@ -114,6 +225,10 @@ export default function LearningChatPage() {
   const listEndRef = useRef<HTMLDivElement>(null)
   const shouldScrollToBottomRef = useRef(true)
   const historyRequestIdRef = useRef(0)
+  // 流式过程中用 'auto' 即时滚动，避免每个 token 触发 smooth 动画互相打断造成抖动
+  const streamingRef = useRef(false)
+  const pendingTokensRef = useRef('')
+  const flushScheduledRef = useRef(false)
 
   useEffect(() => {
     if (!shouldScrollToBottomRef.current) {
@@ -121,7 +236,10 @@ export default function LearningChatPage() {
       return
     }
 
-    listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    listEndRef.current?.scrollIntoView({
+      behavior: streamingRef.current ? 'auto' : 'smooth',
+      block: 'end',
+    })
   }, [messages])
 
   const conversationTitleMap = useMemo(() => {
@@ -129,6 +247,20 @@ export default function LearningChatPage() {
     conversations.forEach((item) => map.set(item.id, item.title))
     return map
   }, [conversations])
+
+  const latestAssistantMessageId = useMemo(() => {
+    return [...messages].reverse().find((item) => item.role === 'assistant')?.id ?? null
+  }, [messages])
+
+  const visibleSuggestions = useMemo(() => {
+    if (!conversationId) {
+      return suggestions
+    }
+
+    return suggestions.filter((item) => (
+      item.sourceConversationId === null || item.sourceConversationId === conversationId
+    ))
+  }, [conversationId, suggestions])
 
   const loadConversations = useCallback(async () => {
     setLoadingConversations(true)
@@ -139,6 +271,18 @@ export default function LearningChatPage() {
       messageApi.error(error instanceof ApiError ? error.message : '加载历史对话失败')
     } finally {
       setLoadingConversations(false)
+    }
+  }, [messageApi])
+
+  const loadSuggestions = useCallback(async () => {
+    setLoadingSuggestions(true)
+    try {
+      const data = await getKnowledgeSuggestions({ status: 'pending' })
+      setSuggestions(data)
+    } catch (error) {
+      messageApi.error(error instanceof ApiError ? error.message : '加载待确认建议失败')
+    } finally {
+      setLoadingSuggestions(false)
     }
   }, [messageApi])
 
@@ -205,7 +349,8 @@ export default function LearningChatPage() {
 
   useEffect(() => {
     void loadConversations()
-  }, [loadConversations])
+    void loadSuggestions()
+  }, [loadConversations, loadSuggestions])
 
   const handleNewConversation = useCallback(() => {
     if (sending) return
@@ -235,12 +380,28 @@ export default function LearningChatPage() {
   }, [])
 
   const appendAssistantToken = useCallback((token: string) => {
-    updateLastAssistantMessage((last) => ({
-      ...last,
-      content: last.content + token,
-      status: 'streaming',
-      errorMessage: undefined,
-    }))
+    pendingTokensRef.current += token
+    if (flushScheduledRef.current) return
+    flushScheduledRef.current = true
+
+    const flush = () => {
+      flushScheduledRef.current = false
+      const buffered = pendingTokensRef.current
+      if (!buffered) return
+      pendingTokensRef.current = ''
+      updateLastAssistantMessage((last) => ({
+        ...last,
+        content: last.content + buffered,
+        status: 'streaming',
+        errorMessage: undefined,
+      }))
+    }
+
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(flush)
+    } else {
+      setTimeout(flush, 16)
+    }
   }, [updateLastAssistantMessage])
 
   const handleDeleteConversation = useCallback(
@@ -262,6 +423,38 @@ export default function LearningChatPage() {
       }
     },
     [conversationId, messageApi],
+  )
+
+  const handleAcceptSuggestion = useCallback(
+    async (suggestion: KnowledgeSuggestion) => {
+      setSuggestionSubmittingId(suggestion.id)
+      try {
+        const result = await acceptKnowledgeSuggestion(suggestion.id)
+        messageApi.success(getSuggestionAcceptSuccessText(result))
+        await loadSuggestions()
+      } catch (error) {
+        messageApi.error(error instanceof ApiError ? error.message : '确认建议失败')
+      } finally {
+        setSuggestionSubmittingId(null)
+      }
+    },
+    [loadSuggestions, messageApi],
+  )
+
+  const handleRejectSuggestion = useCallback(
+    async (suggestion: KnowledgeSuggestion) => {
+      setSuggestionSubmittingId(suggestion.id)
+      try {
+        await rejectKnowledgeSuggestion(suggestion.id)
+        messageApi.success('已忽略该建议')
+        await loadSuggestions()
+      } catch (error) {
+        messageApi.error(error instanceof ApiError ? error.message : '忽略建议失败')
+      } finally {
+        setSuggestionSubmittingId(null)
+      }
+    },
+    [loadSuggestions, messageApi],
   )
 
   const handleRetryLastMessage = useCallback(() => {
@@ -304,6 +497,8 @@ export default function LearningChatPage() {
     ])
     setInput('')
     setSending(true)
+    streamingRef.current = true
+    pendingTokensRef.current = ''
 
     try {
       const response = await fetch(`${AGENT_BASE}/api/chat`, {
@@ -378,6 +573,7 @@ export default function LearningChatPage() {
       } else if (nextConversationId) {
         await loadConversations()
       }
+      await loadSuggestions()
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : '发送失败'
       updateLastAssistantMessage((last) => ({
@@ -387,9 +583,18 @@ export default function LearningChatPage() {
       }))
       messageApi.error(errorMessage)
     } finally {
+      streamingRef.current = false
+      if (pendingTokensRef.current) {
+        const remaining = pendingTokensRef.current
+        pendingTokensRef.current = ''
+        updateLastAssistantMessage((last) => ({
+          ...last,
+          content: last.content + remaining,
+        }))
+      }
       setSending(false)
     }
-  }, [appendAssistantToken, conversationId, input, loadConversations, messageApi, sending, updateLastAssistantMessage])
+  }, [appendAssistantToken, conversationId, input, loadConversations, loadSuggestions, messageApi, sending, updateLastAssistantMessage])
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -397,6 +602,118 @@ export default function LearningChatPage() {
       void handleSend()
     }
   }, [handleSend])
+
+  const renderSuggestionPanel = useCallback((panelSuggestions: KnowledgeSuggestion[]) => {
+    if (panelSuggestions.length === 0) return null
+
+    return (
+      <div
+        style={{
+          width: '100%',
+          border: '1px solid #e6f4ff',
+          borderRadius: 8,
+          padding: 12,
+          background: '#fbfdff',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 10 }}>
+          <Typography.Text strong>这条回复有内容待你确认</Typography.Text>
+          <Button size="small" onClick={() => void loadSuggestions()} loading={loadingSuggestions}>
+            刷新
+          </Button>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {panelSuggestions.map((suggestion) => {
+            const submitting = suggestionSubmittingId === suggestion.id
+
+            return (
+              <div
+                key={suggestion.id}
+                style={{
+                  border: '1px solid #f0f0f0',
+                  borderRadius: 8,
+                  padding: 12,
+                  background: '#fff',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                  <Tag color={SUGGESTION_TYPE_COLORS[suggestion.suggestionType]}>
+                    {getSuggestionTypeLabel(suggestion.suggestionType)}
+                  </Tag>
+                  <Typography.Text strong style={{ flex: 1 }}>
+                    {suggestion.title}
+                  </Typography.Text>
+                </div>
+                {suggestion.description ? (
+                  <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                    {suggestion.description}
+                  </Typography.Paragraph>
+                ) : null}
+                <Typography.Paragraph style={{ marginBottom: 8 }}>
+                  AI 想记下：{summarizeSuggestionPayload(suggestion)}
+                </Typography.Paragraph>
+                {suggestion.reason ? (
+                  <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+                    依据：{suggestion.reason}
+                  </Typography.Paragraph>
+                ) : null}
+                {suggestion.suggestionType === 'context_update' ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="将只更新学习画像"
+                    description="确认后仅写入目标角色、背景、技能、弱点、学习偏好或简历快照这些白名单字段。"
+                    style={{ marginBottom: 12 }}
+                  />
+                ) : null}
+                {suggestion.suggestionType === 'goal_update' ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="将写入学习目标"
+                    description="确认后会新增或更新学习目标，不会写入学习画像偏好字段。"
+                    style={{ marginBottom: 12 }}
+                  />
+                ) : null}
+                {suggestion.suggestionType === 'plan_update' ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message="将新增学习计划"
+                    description="确认后会创建学习计划和关联任务，不会把短期安排写入学习画像。"
+                    style={{ marginBottom: 12 }}
+                  />
+                ) : null}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    type="primary"
+                    size="small"
+                    loading={submitting}
+                    onClick={() => void handleAcceptSuggestion(suggestion)}
+                  >
+                    确认记下
+                  </Button>
+                  <Button
+                    size="small"
+                    loading={submitting}
+                    onClick={() => void handleRejectSuggestion(suggestion)}
+                  >
+                    忽略
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }, [
+    handleAcceptSuggestion,
+    handleRejectSuggestion,
+    loadSuggestions,
+    loadingSuggestions,
+    suggestionSubmittingId,
+  ])
 
   const renderMessage = useCallback((item: ChatMessage) => {
     if (item.role === 'tool' || item.role === 'system') {
@@ -434,40 +751,62 @@ export default function LearningChatPage() {
         <div
           style={{
             maxWidth: '70%',
-            background: '#f0f0f0',
-            color: '#333',
-            padding: '8px 12px',
-            borderRadius: 8,
-            whiteSpace: isUser ? 'pre-wrap' : 'normal',
-            wordBreak: 'break-word',
-            overflowWrap: 'anywhere',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: isUser ? 'flex-end' : 'flex-start',
+            gap: 8,
           }}
         >
-          {isUser ? (
-            item.content
-          ) : item.content ? (
-            <div className="chat-markdown">
-              <ReactMarkdown>{item.content}</ReactMarkdown>
-            </div>
-          ) : assistantStatusText ? (
-            <Typography.Text type={item.status === 'error' ? 'danger' : 'secondary'}>
-              {assistantStatusText}
-            </Typography.Text>
-          ) : (
-            ' '
-          )}
+          <div
+            style={{
+              width: '100%',
+              background: '#f0f0f0',
+              color: '#333',
+              padding: '8px 12px',
+              borderRadius: 8,
+              whiteSpace: isUser ? 'pre-wrap' : 'normal',
+              wordBreak: 'break-word',
+              overflowWrap: 'anywhere',
+            }}
+          >
+            {isUser ? (
+              item.content
+            ) : item.content ? (
+              <div className="chat-markdown">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {normalizeInlineTable(item.content)}
+                </ReactMarkdown>
+              </div>
+            ) : assistantStatusText ? (
+              <Typography.Text type={item.status === 'error' ? 'danger' : 'secondary'}>
+                {assistantStatusText}
+              </Typography.Text>
+            ) : (
+              ' '
+            )}
 
-          {!isUser && item.status === 'error' ? (
-            <div style={{ marginTop: 8 }}>
-              <Button size="small" onClick={handleRetryLastMessage} disabled={sending}>
-                重试上一条消息
-              </Button>
-            </div>
-          ) : null}
+            {!isUser && item.status === 'error' ? (
+              <div style={{ marginTop: 8 }}>
+                <Button size="small" onClick={handleRetryLastMessage} disabled={sending}>
+                  重试上一条消息
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {!isUser && item.id === latestAssistantMessageId
+            ? renderSuggestionPanel(visibleSuggestions)
+            : null}
         </div>
       </div>
     )
-  }, [handleRetryLastMessage, sending])
+  }, [
+    handleRetryLastMessage,
+    latestAssistantMessageId,
+    renderSuggestionPanel,
+    sending,
+    visibleSuggestions,
+  ])
 
   return (
     <Layout

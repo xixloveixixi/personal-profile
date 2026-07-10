@@ -3,7 +3,7 @@
 - 流程类：范围控制、学习发散、文档同步、阶段切换标题、Gate C 勾选权、多 Track 当前阶段游标、subagent 漏路由注册、全局接线漏检
 - Go 工程：go.mod 位置、GOPROXY、response 包
 - 工具链：进入新栈前置检查、MySQL formula 版本、前后端开发端口 CORS、MySQL 中文编码、Next.js middleware 缓存
-- 前后端联调：API 响应字段命名风格变更、iconMap 大小写不匹配、camelCase 与 snake_case 契约不一致、伪流式 SSE、Python 类型语法与运行时版本不兼容
+- 前后端联调：API 响应字段命名风格变更、iconMap 大小写不匹配、camelCase 与 snake_case 契约不一致、伪流式 SSE、Python 类型语法与运行时版本不兼容、图谱上下文层与业务真源漂移、内部图谱术语泄漏到用户侧、AI 上下文写入绕过用户确认、AI 建议类型缺少写入边界、AI 待确认建议触发词过窄、写入型 curl 验收污染本地业务数据、契约升级后历史 pending 数据未迁移、跨服务代理未统一响应包装、保存聊天记录不等于注入模型上下文、短期计划误写入学习画像
 - Antd：Modal destroyOnClose 导致 setFieldsValue 失效
 
 ## 使用原则
@@ -748,3 +748,304 @@ GitHub checks 中两个 Vercel 部署均失败。本地将 `NEXT_PUBLIC_API_BASE
 ### 下次如何避免
 
 凡是部署在 Vercel 的 App Router 页面，`generateStaticParams()` 和构建期静态数据收集不能依赖本机服务或不稳定外部 API。需要动态数据时优先使用 `force-dynamic` + 运行时 fetch，并给公开页面提供空态降级。
+
+## Dockerfile 复制 standalone 但 Next 未开启 standalone 输出会导致静态资源 404
+
+### 场景
+
+生产/容器运行页面时，浏览器控制台连续报 `main-app.js`、`webpack.js`、`layout.js`、`page.js`、`error.js`、`layout.css` 等 `_next/static` 资源 404。根目录 `Dockerfile` 里复制了 `/app/.next/standalone`、`/app/.next/static` 和 `/app/public`，但本地 `npm run build` 后没有 `.next/standalone` 目录。
+
+### 原因
+
+Next.js 只有在 `next.config.js` 配置 `output: 'standalone'` 时才会生成 `.next/standalone/server.js`。如果 Dockerfile 按 standalone 模式组织运行镜像，但 Next 配置没有开启 standalone 输出，容器内的服务端产物和静态资源布局会不一致，最终表现为 `_next/static` chunk 请求 404 或服务无法按预期启动。
+
+旧 `.next` 增量产物还可能放大误判：切换 `output` 配置后，未清理的 `.next/server` 可能出现 runtime 按旧路径找 chunk 的情况。
+
+### 解决方案
+
+- 在 `next.config.js` 增加：
+
+```js
+const nextConfig = {
+  output: 'standalone',
+  // ...
+}
+```
+
+- 清理旧 `.next` 后重新 `npm run build`。
+- 确认 `.next/standalone/server.js` 存在。
+- 本地模拟 Dockerfile 最终布局时，需要把 `.next/static` 复制到 `.next/standalone/.next/static`，把 `public` 复制到 `.next/standalone/public`，再运行 `node server.js`。
+- 用 `curl -I` 验证首页和关键 `/_next/static/chunks/...` / `/_next/static/css/...` 返回 200。
+
+### 下次如何避免
+
+- Dockerfile 使用 `.next/standalone` 时，同步检查 `next.config.js` 是否有 `output: 'standalone'`。
+- 修改 `next.config.js` 的构建输出模式后，先清理 `.next` 再构建，避免旧产物干扰判断。
+- 如果只有浏览器仍报旧 chunk 404，但 curl 新 chunk 已 200，优先检查 PWA service worker / 浏览器缓存，执行 hard reload 或 unregister service worker。
+
+## 知识图谱上下文层可能残留已删除业务真源
+
+### 场景
+
+Stage 12 Agent 端到端验收时，`GET /api/private/learning/goals` 返回空数组，但 `GET /api/private/learning/knowledge/summary` 仍显示 `goalCount=2`，`knowledge_node` 中也存在 `metadata.source=learning_goal`、`sourceId=6/7` 的 goal 节点。继续访问 `GET /api/private/learning/knowledge/goals/6/graph` 返回 `40400 目标不存在`。
+
+### 原因
+
+`knowledge_node` / `knowledge_edge` 是图谱上下文层，不是业务真源。当前 `initialize` 只新增或更新系统生成节点和关系，不删除用户手工维护数据，也不会自动清理已经从 `learning_goal` 软删除的旧目标节点。`goal graph` 接口又会先校验 `learning_goal` 真源是否存在，所以 summary 和 graph 查询可能出现“图谱里有旧节点，但真源已不存在”的漂移。
+
+### 解决方案
+
+- 做 Agent 或前端图谱验收前，先同时检查 `GET /api/private/learning/goals` 和 `GET /api/private/learning/knowledge/nodes?nodeType=goal`。
+- 如果需要真实 goal graph 验收，必须先确保目标真源存在，再执行 `POST /api/private/learning/knowledge/initialize`。
+- 临时验收数据用正式 API 创建，并在验收后清理 learning_goal、knowledge_node、knowledge_edge 和临时 agent conversation。
+- 后续可以考虑给 `initialize` 增加“清理失效系统节点”的显式选项，但默认仍不要静默删除用户手工维护节点。
+
+### 下次如何避免
+
+不要把 `summary.goalCount` 等同于“可访问的学习目标数”。涉及目标子图、next path、Agent 图谱工具验收时，始终以业务真源 `learning_goal` 是否存在为前置条件，再看图谱节点和关系是否覆盖。
+
+## 内部图谱术语泄漏到用户侧会降低 AI Coach 可理解性
+
+### 场景
+
+Stage 12 前端验收时，用户看到“目标尚未关联图谱节点”“缺失信号：该目标尚未关联 recommended_resource / has_weakness”等提示，不理解这些字段含义，也不清楚这和 AI 教练建议有什么关系。
+
+### 原因
+
+`knowledge_node` / `knowledge_edge` 是给系统和 Agent 使用的内部上下文层，`recommended_resource` / `has_weakness` 是关系类型，不是用户任务语言。第一版前端把 API 返回和内部建模直接展示出来，导致页面看起来像数据库/图谱管理工具，而不是“给 AI 教练提供背景”的用户工作台。
+
+### 解决方案
+
+- 用户侧页面命名改为“AI 教练上下文”，先回答：
+  - AI 已知道什么。
+  - AI 还缺少什么背景。
+  - AI 会如何使用这些信息。
+- 将内部枚举翻译成用户语言：
+  - `recommended_resource` -> “AI 还不知道这个目标适合参考哪些资料”。
+  - `has_weakness` -> “AI 还不知道你在这个目标上具体卡在哪里”。
+- 节点/关系 CRUD 保留为内部调试/API 能力，不作为本阶段用户验收入口。
+
+### 下次如何避免
+
+凡是 Agent 上下文、RAG、图谱、工具调用等内部能力进入 UI，都先定义用户侧任务语言。API 字段名可以保留工程语义，但页面主视角必须围绕用户能判断和操作的问题，而不是围绕内部数据结构。
+
+## AI 上下文写入不能绕过用户确认
+
+### 场景
+
+Stage 12 讨论 AI 教练上下文时，用户指出“参考资料应该是 AI 教练提供，具体卡在哪里也可以通过和 AI 教练对话写入”，但同时选择了 A 方案：每一次 AI 生成的上下文写入都必须由用户确认。
+
+### 原因
+
+AI 从对话中归纳出的“薄弱点”“推荐资料”“目标背景”本质上是模型推断，不一定是事实。如果直接写入 `knowledge_node` / `knowledge_edge`、学习画像或长期记忆，后续 Learning Coach 会把未经确认的推断当作正式背景，导致建议依据污染。另一方面，如果把这些缺失信息设计成用户手工填写图谱字段，又会把内部建模成本转嫁给用户。
+
+### 解决方案
+
+- AI 可以提出上下文建议，但只能写入 `pending` 状态的建议记录。
+- 用户可以确认、编辑后确认或忽略；只有确认后，Go 后端才把建议转换为正式上下文。
+- 被忽略或拒绝的建议要保留状态，避免同一建议在相同上下文下反复出现。
+- Agent 工具命名要区分读取正式上下文和提出建议，例如 `get_goal_related_graph` 读取正式上下文，`propose_context_suggestion` 只创建建议草稿。
+
+### 下次如何避免
+
+凡是涉及 AI 记忆、上下文、画像、图谱、RAG 索引的写入，都先判断“这是已确认事实，还是 AI 推断”。已确认事实可以走正式写入；AI 推断必须进入“建议草稿 → 用户确认 / 编辑后确认 / 忽略 → 保存或拒绝”的流程。实现前先在 `schema.md` 和 `api-contract.md` 冻结建议表与确认接口，禁止直接给 Agent 暴露正式上下文写入工具。
+
+## AI 建议类型必须先冻结写入目标和字段边界
+
+### 场景
+
+Stage 12 建议确认流实现后，`context_update` 能创建 pending 建议，但 accept 被临时禁用，前端只能提示“这类背景暂时只能忽略”。用户指出学习画像本身已经是固定表和固定字段，如果不支持确认写入，就无法通过 AI 教练对话自然改变画像。
+
+### 原因
+
+`knowledge_suggestion` 先定义了建议类型，却没有同步冻结每个类型的正式写入目标和字段边界。为了避免任意长期记忆或任意 JSON 写入污染上下文，实现时只能把 `context_update` 全部关掉。结果是安全边界保住了，但合理的学习画像更新路径也被挡住。
+
+### 解决方案
+
+给每类建议单独冻结 accept 边界：
+
+- `weakness` / `resource`：写入 `knowledge_node` 并关联目标。
+- `edge`：只连接当前 owner 已存在节点。
+- `context_update/profile_update`：只写 `learning_profile` 白名单字段。
+
+第一版 `profile_update` 的白名单固定为 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。用户确认后只做 patch/merge，不整条替换画像；其他 target、updateType 或字段名都返回 `40001`。
+
+### 下次如何避免
+
+新增任何 AI 建议类型时，不只冻结“能不能创建 pending”，还要同时冻结：
+
+- accept 后写哪张表。
+- 哪些字段允许写。
+- 是 patch/merge 还是 replace。
+- 哪些 target 或字段必须拒绝。
+- 前端对不可确认类型如何展示。
+
+没有写入边界的建议类型可以先不开放创建，避免用户看到无法处理的待确认卡片。
+
+## 写入型 curl 验收污染本地业务数据
+
+### 场景
+
+Stage 12 Day 12 验收 `context_update/profile_update` 时，curl 创建并确认了一条画像更新建议，真实写入了本地 `learning_profile.learning_preference` 和 `learning_profile.skill_summary`。
+
+### 原因
+
+为了验证事务闭环，必须使用真实 owner token、真实 MySQL 和真实接口。写入型验收如果直接操作业务表，会把测试字段留在本机开发数据里。
+
+### 解决方案
+
+写入型 curl 验收前先记录原值，验收后根据用户确认决定是否恢复；若只是验证 handler 行为，优先使用临时测试字段值并在 progress-log 中明确记录。
+
+### 下次如何避免
+
+凡是会修改 `learning_profile`、目标、计划、图谱节点/关系等业务真源的验收，都先准备“备份原值 / 执行验收 / 可选恢复”的三段脚本。不要在未告知的情况下悄悄恢复或覆盖用户真实数据。
+
+## 契约升级后历史 pending 数据未迁移
+
+### 场景
+
+Stage 12 Day 12 将 `context_update` 契约升级为 `{ target: "learning_profile", updateType: "profile_update", patch: {...} }` 后，用户点击之前已创建的 pending 建议仍报 `context_update.target 只支持 learning_profile`。
+
+### 原因
+
+数据库里已经存在旧格式 pending 建议：`payload.targetNode.type=profile`，`payload.edge.type=has_preference/has_attribute`。创建接口已经按新契约校验，但 accept 流程没有兼容或迁移旧 pending 数据，导致用户看到“确认记下”按钮却无法确认。
+
+### 解决方案
+
+- 新建建议继续严格要求新契约，避免旧格式继续进入库。
+- accept 流程兼容旧 pending，只把可安全映射的旧格式转换为新 `learning_profile` patch：
+  - `has_preference` -> `learningPreference`。
+  - `has_attribute` -> 从“背景摘要：...；技能摘要：...”提取 `backgroundSummary` / `skillSummary`。
+- Agent 工具和系统 prompt 明确 `context_update` payload 模板，并在工具本地做字段白名单校验。
+- 增加单元测试锁定旧格式兼容，防止后续误删。
+
+### 下次如何避免
+
+只要契约升级影响已落库的 `pending` / `draft` / `queued` 数据，就必须同时选择一种策略：写 migration 迁移旧数据、accept/read 路径兼容旧格式、或在 UI 中明确标记旧数据不可确认并提供重新生成入口。不能只改创建接口和前端按钮。
+
+## 跨服务代理未统一响应包装
+
+### 场景
+
+Stage 12 聊天页历史回放时，历史对话列表通过 Go 后端 `/api/private/agent/conversations` 加载成功，但点击某个历史对话后提示“加载历史消息失败”。
+
+### 原因
+
+前端 `adminFetch` 统一期望 Go API 返回 `{code,message,data,traceId}`。历史消息回放却直接请求 Python Agent `localhost:8000/api/chat/history/:id`，或由 Go 代理后直接透传 Python 原始 JSON。结果响应结构不是统一响应，前端会把 `json.code !== 0` 判成错误；同时直连 Python 还会放大 CORS、鉴权入口和服务端口不一致的问题。
+
+### 解决方案
+
+- 对非 SSE 的 Python Agent JSON 接口，优先由 Go 后端提供 `/api/private/...` 代理。
+- Go 代理先完成 owner 鉴权和资源归属校验，再透传 Bearer token 调 Python 服务。
+- Go 代理必须把 Python JSON 成功响应包装到统一响应的 `data` 字段里；失败响应映射为项目错误码。
+- 前端继续使用 `adminFetch` 调 Go 私有接口，不在同一页面混用 Go 统一响应和 Python 原始 JSON。
+
+### 下次如何避免
+
+新增跨服务接口时先决定响应边界：
+- SSE / 流式接口可以直接保留原始流，但要单独处理鉴权和错误。
+- 普通 JSON 接口必须经过 Go 统一响应包装，或者前端显式使用独立 client 并在调用处清楚区分。
+
+## AI 画像更新建议必须覆盖用户期望字段并给出写入反馈
+
+### 场景
+
+用户让 AI 完善学习画像，并在聊天页点击“确认记下”后，最初感觉画像没有同步更新。后续排查发现后端写入链路本身可用，`context_update/profile_update` 建议确认后能 patch `learning_profile`；但早期建议 payload 没有包含用户期望的 `resumeSnapshot`，而用户看的“画像”也可能混淆为公开个人资料 `public_profile`。
+
+### 原因
+
+这个闭环里有三层容易混淆：
+
+- **数据真源混淆**：学习画像是 `learning_profile`，公开个人资料是 `public_profile`。AI 教练画像更新只写学习画像，不会改变首页或 `/admin/profile`。
+- **patch 语义误解**：`context_update/profile_update` 只更新 payload.patch 中显式出现的字段。字段在白名单中不代表每次建议都会写入该字段。
+- **用户反馈不足**：前端确认成功后只提示“已更新学习画像”，没有展示具体写入了哪些字段和值，用户很难判断 `resumeSnapshot`、`weaknessSummary` 等字段是否真的变化。
+
+### 解决方案
+
+- Agent prompt 和 `propose_context_suggestion` 工具说明中明确：当用户要求“完善画像 / 简历画像 / 根据背景补全画像”时，应尽量生成包含 `resumeSnapshot` 的 `context_update/profile_update` patch。
+- 后端继续保持白名单与 patch/merge 语义：只允许 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`，未出现字段不变。
+- 调试时优先查三处事实：
+  - `knowledge_suggestion.status` 是否从 `pending` 变为 `accepted`。
+  - accept 响应中的 `applied.profileUpdates` 是否包含用户期望字段。
+  - `GET /api/private/learning/profile` 是否返回更新后的 `learning_profile` 字段。
+- 前端后续应在确认成功后展示“已写入字段”，并提供跳转 `/admin/learning/profile` 的入口，避免用户去 `/admin/profile` 或首页看公开资料。
+
+### 下次如何避免
+
+凡是 AI 生成 patch 型写入建议，都要在验收用例里显式覆盖用户最关心的字段，而不是只验证任意字段能写。开发时按“建议创建 payload → 用户确认 accept → profileUpdates 返回 → 业务真源 GET → 对应页面可见”五段闭环验收；如果字段是可选写入字段，prompt、工具参数说明和前端摘要必须让用户知道它是否会在本次确认中被写入。
+
+## 保存聊天记录不等于注入模型上下文
+
+### 场景
+
+AI 教练聊天页可以展示历史消息，`agent_message` 表也已经持久化 user / assistant / tool 消息，但用户继续同一个历史会话追问“刚才我说过什么”时，模型仍可能回答“当前会话没有聊过”。服务重启后问题更明显，因为 LangGraph 进程内 `MemorySaver` 无法恢复 DB 里的历史。
+
+### 原因
+
+历史回放 UI 和模型输入链路是两件事。前端能看到历史，只说明 `agent_message` 可查询；如果 `/api/chat` 每轮只把当前 `body.message` 传给 Agent，模型仍然看不到同一 `conversation_id` 下的前文。`MemorySaver` 只能保存当前 Python 进程内的 checkpoint 状态，既不等价于数据库历史，也不适合作为生产级跨轮记忆真源。
+
+### 解决方案
+
+- 每轮 Agent 调用前，先按 `conversation_id` 从 `agent_message` 读取最近 N 条 `user` / `assistant` 消息。
+- 保存当前用户消息前先读取历史，避免当前消息重复注入。
+- Agent 输入固定构造为 `recent_history + current_user_message`，不要依赖用户是否提到“刚才/之前”。
+- 已有 `conversation_id` 必须校验 owner，避免跨用户读取历史。
+- LangGraph `thread_id` 使用 `conversation_id:user_message_id`，让 `MemorySaver` 只服务单轮 tool loop，跨轮短期上下文以 DB 历史为准。
+- 第一版不要注入历史 tool 消息，除非能保证 assistant tool_calls 与 tool result 成对且长度可控。
+
+### 下次如何避免
+
+凡是新增或改造聊天历史、会话恢复、Agent 记忆能力时，验收必须包含三类用例：同一会话第二轮引用前文、刷新页面后继续同一会话引用前文、重启 Agent 服务后继续同一会话引用前文。不要只验收“消息已落库”或“历史列表能回放”。
+
+## 短期计划误写入学习画像
+
+### 场景
+
+用户在 AI 教练对话中同时表达阶段目标和具体月计划，例如“秋招后端岗冲刺，Go 主学 Java 辅学，7 月周中每天 2h，W1 Go 并发，W2 MySQL...”。如果 Agent 只靠 `context_update/profile_update` 兜底，容易把“7 月计划、周频率、任务列表”写进 `learning_profile.learning_preference`。
+
+### 原因
+
+学习目标、学习计划、学习画像和知识图谱上下文的生命周期不同：
+
+- 目标是结果导向或阶段导向，应该写入 `learning_goal`。
+- 计划有时间安排、频率、周次和任务列表，应该写入 `learning_plan` / `learning_task`。
+- 画像只保存稳定背景、长期偏好、技能现状和长期弱点。
+- 图谱上下文保存 AI 推断出的卡点、资源和依赖关系。
+
+把短期计划塞进画像会污染长期上下文，后续计划生成也难以区分“这个月安排”和“长期偏好”。
+
+### 解决方案
+
+- Agent 生成建议前必须按写入目标做语义分流，分类优先级为计划 > 目标 > 画像。
+- 明确时间、频率、周次或任务列表优先生成 `plan_update`。
+- 结果导向、职业方向、阶段目标、截止时间或主攻技术栈生成 `goal_update`。
+- 只有稳定长期特征才生成 `context_update/profile_update`。
+- 前端按类型显示“新增学习计划 / 更新学习目标 / 更新学习画像”，让用户确认时能看懂写入位置。
+
+### 下次如何避免
+
+新增 AI 建议类型或调整 Agent prompt 时，先列清楚“识别标准 -> suggestion_type -> accept 写入表”。包含时间安排、频率、周次或任务列表的输入必须有 `plan_update` 验收用例；包含职业/阶段目标的输入必须有 `goal_update` 验收用例；`learningPreference` 验收只覆盖长期稳定偏好。
+
+## AI 待确认建议触发词过窄导致没有卡片
+
+### 场景
+
+用户和 AI 已经讨论出可跟踪的具体目标和计划，例如“秋招后端岗冲刺、2026 年 7 月周中每天 2h、W1-W4 任务安排”，但用户问的是“这个版本怎么样，方便后续跟踪进度吗？”而不是“帮我保存/记下来”。如果 Agent 的写工具开关只匹配“保存、写入、记下来”等显式词，模型只能回复“要不要我把这些内容保存到系统里”，前端不会出现待确认卡片。
+
+### 原因
+
+`propose_context_suggestion` 创建的是 pending 待确认建议，不是正式写入。把它和正式写入工具共用同一套显式保存触发词，会把“生成待确认卡片”误当成“直接保存数据”，导致已经足够明确的目标/计划仍无法进入用户确认流。
+
+### 解决方案
+
+- 写工具开关需要区分正式写入和 pending 建议：出现明确写入词时开放；出现“具体目标/计划 + 后续跟踪/版本评审/进度语境”时也开放 `propose_context_suggestion`。
+- Agent prompt 必须明确：信息足够生成待确认卡片时，不要回复“要不要保存到系统里”，而是创建 pending 建议并说明用户确认后才正式写入。
+- 语义分流仍按计划 > 目标 > 画像执行，避免因为触发条件放宽而把短期计划塞回 `learningPreference`。
+
+### 下次如何避免
+
+每次调整 Agent 写入边界时，都要验收两类用例：
+- 显式保存型：“帮我记下来”必须生成 pending 卡片。
+- 隐式跟踪型：“这个计划/版本怎么样，方便后续跟踪进度吗？”只要含明确时间、频率、周次或任务列表，也必须生成 pending 卡片。
+
+同时保留纯问答负例，如“这个版本怎么样？”、“Go 并发怎么学？”不能开放写工具。

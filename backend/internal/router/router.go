@@ -115,6 +115,19 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	agentMessageRepo := repository.NewAgentMessageRepo(db)
 	agentConversationHandler := handler.NewAgentConversationHandler(agentConversationRepo, agentMessageRepo)
 
+	// Stage 12 知识图谱
+	knowledgeNodeRepo := repository.NewKnowledgeNodeRepo(db)
+	knowledgeEdgeRepo := repository.NewKnowledgeEdgeRepo(db)
+	knowledgeBootstrapRepo := repository.NewKnowledgeBootstrapRepo(db)
+	knowledgeSuggestionRepo := repository.NewKnowledgeSuggestionRepo(db)
+	knowledgeGraphHandler := handler.NewKnowledgeGraphHandler(
+		knowledgeNodeRepo,
+		knowledgeEdgeRepo,
+		learningGoalRepo,
+		knowledgeBootstrapRepo,
+		knowledgeSuggestionRepo,
+	)
+
 	privateGroup := api.Group("/private")
 	privateGroup.Use(middleware.Auth(), middleware.RequireOwnerRole())
 	privateGroup.GET("/learning/profile", learningProfileHandler.GetLearningProfile)
@@ -138,5 +151,23 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.POST("/learning/tasks/:taskId/progress", learningPlanHandler.CreateProgress)
 
 	privateGroup.GET("/agent/conversations", agentConversationHandler.GetConversations)
+	privateGroup.GET("/agent/conversations/:id/history", agentConversationHandler.ProxyConversationHistory)
 	privateGroup.DELETE("/agent/conversations/:id", agentConversationHandler.DeleteConversation)
+
+	privateGroup.GET("/learning/knowledge/nodes", knowledgeGraphHandler.GetNodes)
+	privateGroup.POST("/learning/knowledge/nodes", knowledgeGraphHandler.CreateNode)
+	privateGroup.PUT("/learning/knowledge/nodes/:id", knowledgeGraphHandler.UpdateNode)
+	privateGroup.DELETE("/learning/knowledge/nodes/:id", knowledgeGraphHandler.DeleteNode)
+	privateGroup.GET("/learning/knowledge/edges", knowledgeGraphHandler.GetEdges)
+	privateGroup.POST("/learning/knowledge/edges", knowledgeGraphHandler.CreateEdge)
+	privateGroup.PUT("/learning/knowledge/edges/:id", knowledgeGraphHandler.UpdateEdge)
+	privateGroup.DELETE("/learning/knowledge/edges/:id", knowledgeGraphHandler.DeleteEdge)
+	privateGroup.POST("/learning/knowledge/initialize", knowledgeGraphHandler.Initialize)
+	privateGroup.GET("/learning/knowledge/summary", knowledgeGraphHandler.GetSummary)
+	privateGroup.GET("/learning/knowledge/goals/:goalId/graph", knowledgeGraphHandler.GetGoalGraph)
+	privateGroup.GET("/learning/knowledge/goals/:goalId/next-path", knowledgeGraphHandler.GetGoalNextPath)
+	privateGroup.GET("/learning/knowledge/suggestions", knowledgeGraphHandler.GetSuggestions)
+	privateGroup.POST("/learning/knowledge/suggestions", knowledgeGraphHandler.CreateSuggestion)
+	privateGroup.POST("/learning/knowledge/suggestions/:id/accept", knowledgeGraphHandler.AcceptSuggestion)
+	privateGroup.POST("/learning/knowledge/suggestions/:id/reject", knowledgeGraphHandler.RejectSuggestion)
 }

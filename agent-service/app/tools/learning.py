@@ -97,6 +97,24 @@ def _nonnull_text(value: Any) -> str:
     return str(value).strip()
 
 
+def _require_payload_object(payload: dict, key: str) -> dict:
+    value = payload.get(key)
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{key} must be a non-empty object")
+    return value
+
+
+def _reject_unknown_keys(value: dict, allowed: set, label: str):
+    unknown = sorted(key for key in value.keys() if key not in allowed)
+    if unknown:
+        raise ValueError(f"{label} contains unsupported fields: {', '.join(unknown)}")
+
+
+def _require_nonempty_string(value: Any, label: str):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+
+
 def _pick_active_goals(goals: list) -> list:
     active_statuses = {"active", "in_progress", "not_started", "pending"}
     active_goals = [goal for goal in goals if goal.get("status") in active_statuses]
@@ -144,37 +162,92 @@ def _extract_recent_progress(tasks: list, limit: int = 8) -> list:
     return sorted(progress_items, key=lambda item: item.get("loggedAt", ""), reverse=True)[:limit]
 
 
-@tool
-def get_learning_profile() -> dict:
-    """获取用户的学习画像，包含背景、技能水平、弱点领域等信息。"""
-    return _backend_get("/api/private/learning/profile")
+def _compact_knowledge_node(node: dict) -> dict:
+    return {
+        "id": node.get("id"),
+        "nodeType": node.get("nodeType"),
+        "name": node.get("name", ""),
+        "description": node.get("description") or "",
+        "masteryLevel": node.get("masteryLevel", ""),
+        "importance": node.get("importance", 0),
+        "metadata": node.get("metadata") or {},
+    }
 
 
-@tool
-def get_learning_goals() -> dict:
-    """获取用户的学习目标列表，包含每个目标的标题、优先级和状态。"""
-    return _backend_get("/api/private/learning/goals")
+def _compact_knowledge_edge(edge: dict) -> dict:
+    return {
+        "id": edge.get("id"),
+        "sourceNodeId": edge.get("sourceNodeId"),
+        "targetNodeId": edge.get("targetNodeId"),
+        "edgeType": edge.get("edgeType"),
+        "weight": edge.get("weight", 0),
+        "description": edge.get("description") or "",
+    }
 
 
-@tool
-def get_learning_plans() -> dict:
-    """获取用户的学习计划列表。"""
-    return _backend_get("/api/private/learning/plans")
+def collect_goal_knowledge_context(goal_id: int) -> dict:
+    """Collect compact read-only knowledge graph context for plan generation."""
+    context = {
+        "summary": {},
+        "goalGraph": {},
+        "nextPath": {},
+        "missingContext": [],
+        "errors": {},
+    }
+    if not goal_id:
+        context["missingContext"].append("goal_id")
+        return context
+
+    try:
+        summary = _backend_get("/api/private/learning/knowledge/summary")
+        if _is_error(summary):
+            context["errors"]["summary"] = summary["error"]
+        else:
+            context["summary"] = summary
+
+        goal_graph = _backend_get(f"/api/private/learning/knowledge/goals/{goal_id}/graph")
+        if _is_error(goal_graph):
+            context["errors"]["goalGraph"] = goal_graph["error"]
+            context["missingContext"].append("knowledge_goal_graph")
+        else:
+            nodes = _as_list(goal_graph.get("nodes"))
+            edges = _as_list(goal_graph.get("edges"))
+            context["goalGraph"] = {
+                "goal": goal_graph.get("goal", {}),
+                "nodes": [_compact_knowledge_node(node) for node in nodes[:20]],
+                "edges": [_compact_knowledge_edge(edge) for edge in edges[:30]],
+                "missingSignals": _as_list(goal_graph.get("missingSignals")),
+            }
+            if not nodes:
+                context["missingContext"].append("knowledge_goal_graph.nodes")
+            if not edges:
+                context["missingContext"].append("knowledge_goal_graph.edges")
+
+        next_path = _backend_get(f"/api/private/learning/knowledge/goals/{goal_id}/next-path")
+        if _is_error(next_path):
+            context["errors"]["nextPath"] = next_path["error"]
+            context["missingContext"].append("knowledge_next_path")
+        else:
+            steps = _as_list(next_path.get("steps"))
+            context["nextPath"] = {
+                "goal": next_path.get("goal", {}),
+                "steps": steps[:12],
+            }
+            if not steps:
+                context["missingContext"].append("knowledge_next_path.steps")
+    except Exception as exc:
+        context["errors"]["exception"] = str(exc)
+        context["missingContext"].append("knowledge_graph_unavailable")
+
+    return context
 
 
-@tool
-def get_public_skills() -> dict:
-    """获取用户公开技能列表，包含技能名称、分类、熟练度和描述。"""
-    return _backend_get("/api/public/skills")
-
-
-@tool
-def diagnose_current_state() -> dict:
-    """聚合画像、目标、技能、计划、任务和进度，诊断用户当前学习状态。"""
+def _build_current_state_context() -> dict:
     profile = _backend_get("/api/private/learning/profile")
     goals = _backend_get("/api/private/learning/goals")
     plans = _backend_get("/api/private/learning/plans")
     skills = _backend_get("/api/public/skills")
+    knowledge_summary = _backend_get("/api/private/learning/knowledge/summary")
 
     errors = {}
     for key, value in {
@@ -182,6 +255,7 @@ def diagnose_current_state() -> dict:
         "goals": goals,
         "plans": plans,
         "skills": skills,
+        "knowledgeSummary": knowledge_summary,
     }.items():
         if _is_error(value):
             errors[key] = value["error"]
@@ -232,6 +306,8 @@ def diagnose_current_state() -> dict:
         missing_context.append("learning_tasks")
     if all_tasks and not recent_progress:
         missing_context.append("learning_progress")
+    if _is_error(knowledge_summary) or not knowledge_summary:
+        missing_context.append("knowledge_graph")
 
     return {
         "profile": {} if _is_error(profile) else profile,
@@ -255,13 +331,144 @@ def diagnose_current_state() -> dict:
             "overallTaskSummary": _summarize_tasks(all_tasks),
             "recentProgress": recent_progress,
         },
+        "knowledgeSummary": {} if _is_error(knowledge_summary) else knowledge_summary,
         "missingContext": missing_context,
         "errors": errors,
+    }
+
+
+@tool
+def get_learning_profile() -> dict:
+    """获取用户的学习画像，包含背景、技能水平、弱点领域等信息。"""
+    return _backend_get("/api/private/learning/profile")
+
+
+@tool
+def get_learning_goals() -> dict:
+    """获取用户的学习目标列表，包含每个目标的标题、优先级和状态。"""
+    return _backend_get("/api/private/learning/goals")
+
+
+@tool
+def get_learning_plans() -> dict:
+    """获取用户的学习计划列表。"""
+    return _backend_get("/api/private/learning/plans")
+
+
+@tool
+def get_public_skills() -> dict:
+    """获取用户公开技能列表，包含技能名称、分类、熟练度和描述。"""
+    return _backend_get("/api/public/skills")
+
+
+@tool
+def get_knowledge_graph_summary() -> dict:
+    """获取私有学习知识图谱整体摘要，包含节点数、关系数、目标覆盖和资料覆盖情况。"""
+    return _backend_get("/api/private/learning/knowledge/summary")
+
+
+@tool
+def get_goal_related_graph(goal_id: int) -> dict:
+    """读取指定学习目标的一跳知识子图，用于分析目标差距、薄弱点、项目证明和依据。
+
+    Args:
+        goal_id: 学习目标 ID
+    """
+    if not goal_id:
+        return {"error": "goal_id is required"}
+    return _backend_get(f"/api/private/learning/knowledge/goals/{goal_id}/graph")
+
+
+@tool
+def suggest_next_learning_path(goal_id: int) -> dict:
+    """读取指定学习目标的下一步学习路径推荐，用于给出有依据的学习顺序建议。
+
+    Args:
+        goal_id: 学习目标 ID
+    """
+    if not goal_id:
+        return {"error": "goal_id is required"}
+    return _backend_get(f"/api/private/learning/knowledge/goals/{goal_id}/next-path")
+
+
+@tool
+def diagnose_current_state() -> dict:
+    """聚合画像、目标、技能、计划、任务和进度，诊断用户当前学习状态。"""
+    context = _build_current_state_context()
+    return {
+        **context,
         "diagnosisGuide": [
             "先说明你基于哪些真实数据完成诊断。",
             "按已掌握、正在推进、卡点风险、目标差距、下一步建议五段输出。",
+            "涉及目标差距、薄弱点、项目证明或下一步路径时，优先读取目标相关知识子图和 next path。",
             "如果 missingContext 不为空，先指出缺失数据并追问最少必要信息，不要假装已了解。",
             "制定计划前必须先完成当前状态诊断。",
+        ],
+    }
+
+
+@tool
+def get_coach_context(goal_id: int = 0) -> dict:
+    """获取 AI 教练回答前的统一学习上下文，包含当前状态、目标图谱和缺失信息。
+
+    Args:
+        goal_id: 可选学习目标 ID。不传时使用当前最优先的活跃目标。
+    """
+    context = _build_current_state_context()
+    selected_goal_id = goal_id
+    selected_goal = None
+
+    if selected_goal_id:
+        selected_goal = next(
+            (goal for goal in context["activeGoals"] if goal.get("id") == selected_goal_id),
+            {"id": selected_goal_id},
+        )
+    elif context["activeGoals"]:
+        selected_goal = context["activeGoals"][0]
+        selected_goal_id = int(selected_goal.get("id") or 0)
+
+    goal_context = {}
+    if selected_goal_id:
+        goal_context = collect_goal_knowledge_context(selected_goal_id)
+    else:
+        context["missingContext"].append("coach_context.goal")
+
+    pending_suggestions = _backend_get("/api/private/learning/knowledge/suggestions?status=pending")
+    if _is_error(pending_suggestions):
+        context["errors"]["pendingSuggestions"] = pending_suggestions["error"]
+        pending_suggestion_summary = {"total": 0, "items": []}
+    else:
+        suggestion_items = _as_list(pending_suggestions)
+        pending_suggestion_summary = {
+            "total": len(suggestion_items),
+            "items": [
+                {
+                    "id": item.get("id"),
+                    "suggestionType": item.get("suggestionType"),
+                    "goalId": item.get("goalId"),
+                    "title": item.get("title", ""),
+                    "reason": item.get("reason", ""),
+                }
+                for item in suggestion_items[:5]
+            ],
+        }
+
+    return {
+        "profile": context["profile"],
+        "currentGoals": context["activeGoals"],
+        "execution": context["planSummary"],
+        "capability": context["skillSummary"],
+        "knowledgeSummary": context["knowledgeSummary"],
+        "selectedGoal": selected_goal or {},
+        "goalContext": goal_context,
+        "pendingSuggestions": pending_suggestion_summary,
+        "missingContext": context["missingContext"],
+        "errors": context["errors"],
+        "usageGuide": [
+            "先基于 coach context 回答，不要再零散重复读取画像、目标、计划、技能。",
+            "如果 goalContext 有可用节点、关系或 nextPath，回答目标差距和下一步时优先引用这些依据。",
+            "如果 missingContext 或 goalContext.missingContext 不为空，说明缺失信息并用最少问题追问。",
+            "如果发现新的卡点、资料或背景补充，只能创建待确认建议，不能声称已正式写入。",
         ],
     }
 
@@ -324,11 +531,147 @@ def update_learning_progress(task_id: int, minutes_spent: int, note: str = "") -
     return _backend_post(f"/api/private/learning/tasks/{task_id}/progress", body)
 
 
+@tool
+def propose_context_suggestion(
+    suggestion_type: str,
+    title: str,
+    payload_json: str,
+    description: str = "",
+    goal_id: int = 0,
+    reason: str = "",
+    source_conversation_id: int = 0,
+    source_message_id: int = 0,
+) -> dict:
+    """创建一条 AI 教练上下文待确认建议，不会直接写入正式上下文。
+
+    Args:
+        suggestion_type: 建议类型，weakness/resource/context_update/edge/goal_update/plan_update
+        title: 面向用户的建议标题
+        payload_json: JSON 字符串。weakness/resource 使用 {"targetNode":{"type":"weakness","name":"..."}, "edge":{"type":"has_weakness","goalId":1}}；context_update 只能使用 {"target":"learning_profile","updateType":"profile_update","patch":{"learningPreference":"...","skillSummary":"..."}}；goal_update 使用 {"target":"learning_goal","updateType":"goal_update","goal":{"title":"..."}}；plan_update 使用 {"target":"learning_plan","updateType":"plan_update","plan":{"title":"..."},"tasks":[{"title":"..."}]}。
+        description: 面向用户的说明
+        goal_id: 关联学习目标 ID（可选）
+        reason: 生成该建议的依据
+        source_conversation_id: 来源对话 ID（可选）
+        source_message_id: 来源消息 ID（可选）
+    """
+    suggestion_type = suggestion_type.strip()
+    allowed_types = {"weakness", "resource", "context_update", "edge", "goal_update", "plan_update"}
+    if suggestion_type not in allowed_types:
+        return {"error": "suggestion_type must be one of weakness/resource/context_update/edge/goal_update/plan_update"}
+    if not title.strip():
+        return {"error": "title is required"}
+
+    try:
+        payload = json.loads(payload_json)
+    except json.JSONDecodeError as exc:
+        return {"error": f"payload_json is not valid JSON: {exc}"}
+    if not isinstance(payload, dict) or not payload:
+        return {"error": "payload_json must be a non-empty JSON object"}
+    try:
+        if suggestion_type == "context_update":
+            allowed_fields = {
+                "targetRole",
+                "backgroundSummary",
+                "skillSummary",
+                "weaknessSummary",
+                "learningPreference",
+                "resumeSnapshot",
+            }
+            _reject_unknown_keys(payload, {"target", "updateType", "patch"}, "context_update payload")
+            if payload.get("target") != "learning_profile":
+                return {"error": "context_update payload.target must be learning_profile"}
+            if payload.get("updateType") != "profile_update":
+                return {"error": "context_update payload.updateType must be profile_update"}
+            patch = _require_payload_object(payload, "patch")
+            _reject_unknown_keys(patch, allowed_fields, "context_update patch")
+            for field, value in patch.items():
+                _require_nonempty_string(value, f"context_update patch.{field}")
+
+        if suggestion_type == "goal_update":
+            _reject_unknown_keys(payload, {"target", "updateType", "goal"}, "goal_update payload")
+            if payload.get("target") != "learning_goal":
+                return {"error": "goal_update payload.target must be learning_goal"}
+            if payload.get("updateType") != "goal_update":
+                return {"error": "goal_update payload.updateType must be goal_update"}
+            goal = _require_payload_object(payload, "goal")
+            _reject_unknown_keys(goal, {
+                "title",
+                "description",
+                "goalType",
+                "priority",
+                "deadline",
+                "status",
+            }, "goal_update goal")
+            _require_nonempty_string(goal.get("title"), "goal_update goal.title")
+
+        if suggestion_type == "plan_update":
+            _reject_unknown_keys(payload, {"target", "updateType", "plan", "tasks"}, "plan_update payload")
+            if payload.get("target") != "learning_plan":
+                return {"error": "plan_update payload.target must be learning_plan"}
+            if payload.get("updateType") != "plan_update":
+                return {"error": "plan_update payload.updateType must be plan_update"}
+            plan = _require_payload_object(payload, "plan")
+            _reject_unknown_keys(plan, {
+                "goalId",
+                "title",
+                "description",
+                "source",
+                "status",
+                "startDate",
+                "endDate",
+            }, "plan_update plan")
+            _require_nonempty_string(plan.get("title"), "plan_update plan.title")
+            tasks = payload.get("tasks", [])
+            if tasks is None:
+                tasks = []
+            if not isinstance(tasks, list):
+                return {"error": "plan_update payload.tasks must be an array"}
+            allowed_task_fields = {
+                "title",
+                "description",
+                "taskType",
+                "status",
+                "priority",
+                "estimatedMinutes",
+                "dueDate",
+                "sortOrder",
+            }
+            for index, task in enumerate(tasks):
+                if not isinstance(task, dict):
+                    return {"error": f"plan_update task[{index}] must be an object"}
+                _reject_unknown_keys(task, allowed_task_fields, f"plan_update task[{index}]")
+                _require_nonempty_string(task.get("title"), f"plan_update task[{index}].title")
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    body = {
+        "suggestionType": suggestion_type,
+        "title": title.strip(),
+        "payload": payload,
+    }
+    if description.strip():
+        body["description"] = description.strip()
+    if goal_id:
+        body["goalId"] = goal_id
+    if reason.strip():
+        body["reason"] = reason.strip()
+    if source_conversation_id:
+        body["sourceConversationId"] = source_conversation_id
+    if source_message_id:
+        body["sourceMessageId"] = source_message_id
+
+    return _backend_post("/api/private/learning/knowledge/suggestions", body)
+
+
 READ_TOOLS = [
+    get_coach_context,
     get_learning_profile,
     get_learning_goals,
     get_learning_plans,
     get_public_skills,
+    get_knowledge_graph_summary,
+    get_goal_related_graph,
+    suggest_next_learning_path,
     diagnose_current_state,
 ]
 
@@ -336,6 +679,7 @@ WRITE_TOOLS = [
     create_learning_plan,
     create_learning_task,
     update_learning_progress,
+    propose_context_suggestion,
 ]
 
 # All tools available to the agent

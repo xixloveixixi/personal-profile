@@ -563,6 +563,19 @@ AI 成长平台后台
 | `POST` | `/api/agent/suggestions` | owner | 保存 AI 建议 |
 | `GET` | `/api/agent/suggestions` | owner | 查询 AI 建议历史 |
 
+AI 建议接口只保存“待确认建议”，不能绕过用户确认直接改写学习画像、学习目标、学习计划、长期记忆或 AI 教练上下文。涉及卡点归纳、推荐资料、能力短板、目标相关背景等上下文写入时，必须先生成建议记录；用户确认或编辑后确认，才允许由后端写入正式业务表或上下文图谱。
+
+AI 建议必须按写入目标做语义分流，不能把所有学习相关信息都塞进 `learning_profile.learning_preference`。同一次对话可以拆出多张待确认卡片，例如“秋招后端岗冲刺”写入学习目标，“2026 年 7 月秋招学习计划”写入学习计划。第一版建议类型与写入目标如下：
+
+| 语义类别 | 识别标准 | 建议类型 | 确认后写入 |
+| --- | --- | --- | --- |
+| 学习计划 | 明确时间安排、频率、周次、任务列表，例如 7 月计划、W1-W4、每天 2h | `plan_update` | `learning_plan`，必要时同时创建 `learning_task` |
+| 学习目标 | 结果导向、阶段目标、职业目标、截止时间、主攻方向，例如秋招冲刺、后端岗、Go 主学 Java 辅学 | `goal_update` | `learning_goal` |
+| 学习画像 | 稳定背景、长期偏好、技能现状、长期弱点，例如更适合碎片化学习、MySQL 基础薄弱 | `context_update` + `profile_update` | `learning_profile` 白名单字段 |
+| 知识图谱上下文 | AI 推断出的卡点、资源、技能关系、依赖关系 | `weakness` / `resource` / `edge` | `knowledge_node` / `knowledge_edge` |
+
+分类优先级为：计划 > 目标 > 画像。只要出现明确时间、频率、周次或任务列表，就优先生成 `plan_update`；只有稳定、长期的特征才允许进入画像字段。提示词必须明确禁止把具体月份计划、周计划、任务列表或短期频率写入 `learningPreference`。
+
 ### 9.13 博客接口边界
 
 Go 后端不提供以下接口：
@@ -831,6 +844,61 @@ Go 后端不提供以下接口：
 | `valid_from` | datetime | 生效时间 |
 | `valid_to` | datetime | 失效时间 |
 
+### 10.18 AI 教练上下文节点表 `knowledge_node`
+
+该表是 Learning Coach 使用的内部上下文层，不是用户需要直接理解的功能页面。它用于把技能、知识点、项目、目标、薄弱点和资料沉淀为结构化节点，供计划生成、目标差距分析、路径推荐和聊天回答读取。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | bigint | 主键 |
+| `owner_id` | bigint | 所属用户 |
+| `node_type` | varchar(32) | skill / concept / project / goal / weakness / resource |
+| `name` | varchar(128) | 节点名称 |
+| `slug` | varchar(160) | 稳定标识，用于初始化幂等 upsert |
+| `description` | text | 节点说明 |
+| `status` | varchar(32) | active / archived |
+| `mastery_level` | varchar(32) | unknown / learning / familiar / proficient |
+| `importance` | int | 重要度 |
+| `metadata` | json | 来源表、来源 ID、链接等扩展信息 |
+
+### 10.19 AI 教练上下文关系表 `knowledge_edge`
+
+该表表达上下文节点之间的关系，例如某技能支撑某目标、某项目证明某能力、某目标缺少资料或存在薄弱点。关系类型是内部建模语言，用户侧页面必须翻译成自然语言。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | bigint | 主键 |
+| `owner_id` | bigint | 所属用户 |
+| `source_node_id` | bigint | 源节点 ID |
+| `target_node_id` | bigint | 目标节点 ID |
+| `edge_type` | varchar(64) | depends_on / contains / supports_goal / used_in_project / has_weakness / recommended_resource / next_step / proves |
+| `weight` | int | 权重 |
+| `description` | text | 关系说明 |
+| `metadata` | json | 来源、证据和同步信息 |
+
+### 10.20 AI 上下文建议表 `knowledge_suggestion`（规划）
+
+> 该表用于后续“AI 建议确认流”。进入实现前必须先在 `docs/dev-harness/schema.md` 冻结 DDL；未冻结前不得编写 model / migration。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | bigint | 主键 |
+| `owner_id` | bigint | 所属用户 |
+| `suggestion_type` | varchar(64) | weakness / resource / context_update / edge / goal_update / plan_update |
+| `status` | varchar(32) | pending / accepted / rejected / expired |
+| `goal_id` | bigint | 关联学习目标，可空 |
+| `source_conversation_id` | bigint | 来源对话，可空 |
+| `source_message_id` | bigint | 来源消息，可空 |
+| `title` | varchar(128) | 建议标题 |
+| `description` | text | 面向用户的说明 |
+| `payload` | json | 待写入的结构化内容 |
+| `reason` | text | AI 给出该建议的依据 |
+| `resolved_at` | datetime | 确认、忽略或过期时间 |
+
+`context_update` 的第一版落库边界限定为学习画像更新建议，不做任意长期记忆写入。建议 payload 必须显式声明 `target = learning_profile`、`updateType = profile_update`，并且 `patch` 只能包含当前 `learning_profile` 已冻结字段：`targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。后端确认写入时只允许 patch/merge 这些白名单字段，不允许整条画像替换、不允许新增任意 JSON 字段、不允许绕过用户确认直接写入。
+
+`goal_update` 的落库边界限定为学习目标建议。确认后写入 `learning_goal`，只允许写入 `title`、`description`、`goalType`、`priority`、`deadline`、`status`。如果建议关联了已有 `goal_id`，确认后更新该目标；如果没有 `goal_id`，确认后创建新目标。`plan_update` 的落库边界限定为学习计划建议。确认后写入 `learning_plan`，并可按 payload 中的任务列表创建 `learning_task`；短期计划、周安排、频率和任务列表不得写入 `learning_profile.learning_preference`。
+
 ## 11. AI Agent 设计
 
 ### 11.1 当前基础
@@ -866,9 +934,15 @@ graph TD
     LLMReason --> ToolCall["调用工具或Go API"]
     ToolCall --> Result["生成回答或结构化结果"]
     Result --> Persist{"是否需要持久化"}
-    Persist -->|是| SaveData["写入计划/进度/复盘/记忆"]
+    Persist -->|业务结果| SaveData["写入计划/进度/复盘/记忆"]
+    Persist -->|上下文建议| CreateSuggestion["生成待确认上下文建议"]
     Persist -->|否| ReturnAnswer["直接返回"]
+    CreateSuggestion --> UserConfirm{"用户确认"}
+    UserConfirm -->|确认或编辑后确认| SaveContext["写入AI教练上下文"]
+    UserConfirm -->|忽略| RejectSuggestion["标记忽略"]
     SaveData --> ReturnAnswer
+    SaveContext --> ReturnAnswer
+    RejectSuggestion --> ReturnAnswer
 ```
 
 ### 11.4 上下文隔离
@@ -877,6 +951,47 @@ graph TD
 - 私有区 Agent 可以访问学习画像、目标、进度、复盘和长期记忆。
 - 私有区 Agent 返回内容不得被公开区复用。
 - 长期记忆默认 `visibility = private`。
+
+#### 11.4.1 AI 教练上下文写入确认流
+
+AI 教练上下文是 Learning Coach 生成建议时读取的结构化背景层，可以来自学习画像、目标、计划、进度、项目、技能、长期记忆和学习知识图谱。该层面向 AI 使用，不作为普通用户需要主动管理的独立功能。用户侧主入口是 AI 教练对话页，只展示“AI 想记下什么、为什么建议这样做、是否确认”，不直接暴露 `node` / `edge` / `recommended_resource` / `has_weakness` 等内部术语。
+
+第一版不新增“上下文中心”业务表。Agent 通过薄的 `get_coach_context` 工具在回答前聚合现有业务真源和目标相关图谱，包括学习画像、目标、计划、任务、进度、技能、图谱摘要、目标上下文、下一步路径和待确认建议。业务表继续作为事实来源，知识图谱作为关系索引，`get_coach_context` 只负责压缩和组织 AI 可读上下文。
+
+AI 不允许直接把对话中的推断写成正式上下文。凡是从对话中归纳出的薄弱点、推荐资料、目标背景或关系补充，必须进入“AI 生成建议 → 用户确认 / 编辑后确认 / 忽略 → 后端写入或拒绝”的流程：
+
+- AI 可以创建 `pending` 状态的上下文建议，并给出来源、理由和待写入内容。
+- 待确认建议优先跟随相关 AI 回复展示在消息下方，不要求用户进入知识图谱或上下文管理页，也不在聊天页顶部形成独立队列。
+- 用户确认后，Go 后端负责把建议转换成正式上下文，例如写入学习画像白名单字段，或写入 `knowledge_node` / `knowledge_edge`。
+- 用户编辑后确认时，以用户编辑内容为准。
+- 用户忽略或拒绝后，建议需保留状态，避免 AI 在同一上下文下反复推荐。
+- 第一版 Agent 只能读取正式上下文；若后续开放写入能力，也只能写入建议草稿，不能直接改正式节点和关系。
+
+##### 建议语义分流边界
+
+AI 教练生成建议时必须先判断用户表达的是“计划、目标、画像还是图谱上下文”。同一次回答允许创建多张 pending 建议卡片，不能为了减少卡片数量把目标、计划和画像混合进同一个 `learningPreference` 字段。
+
+- 出现明确月份、周次、频率、每天/每周投入时间或任务列表时，优先生成 `suggestion_type = plan_update`，确认后写入 `learning_plan`，必要时创建 `learning_task`。
+- 出现结果导向、职业方向、阶段目标、主攻技术栈或截止时间时，生成 `suggestion_type = goal_update`，确认后写入 `learning_goal`。
+- 只有稳定背景、长期学习偏好、技能现状或长期弱点，才生成 `context_update/profile_update` 并 patch `learning_profile`。
+- AI 推断出的卡点、资料、技能依赖和关系补充继续使用 `weakness` / `resource` / `edge` 写入知识图谱上下文。
+
+分类优先级为：计划 > 目标 > 画像。典型拆分示例：
+
+- `goal_update`：标题“秋招后端岗冲刺”，描述“Go 主学，Java 辅学，结合实习代码阅读补齐工程能力”。
+- `plan_update`：标题“2026 年 7 月秋招学习计划”，内容“周中每天 2h，W1 Go 并发，W2 MySQL，W3 Agent，W4 后端实战整合，实习间隙读 Java 代码”。
+- 仅当用户表达“我长期更适合周中碎片化、周末整块学习”这类稳定偏好时，才允许更新 `learningPreference`。
+
+##### 画像更新建议边界
+
+AI 教练可以在对话中推断“这条信息适合补充到学习画像”，但不能直接调用 `PUT /api/private/learning/profile` 改写画像。它只能创建 `suggestion_type = context_update` 的待确认建议：
+
+- `target` 固定为 `learning_profile`。
+- `updateType` 固定为 `profile_update`。
+- `patch` 只允许包含 `targetRole`、`backgroundSummary`、`skillSummary`、`weaknessSummary`、`learningPreference`、`resumeSnapshot`。
+- 用户确认后，后端按字段白名单 merge 到当前 `learning_profile`；未出现在 patch 中的字段保持不变。
+- 用户编辑后确认时，仍需要经过同一白名单校验。
+- 不支持任意长期记忆、任意 JSON、任意字段名或整条画像替换；未来如需扩展字段，必须先更新 `schema.md` 与 `api-contract.md`。
 
 ### 11.5 计划生成输出格式
 

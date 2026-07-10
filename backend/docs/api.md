@@ -379,6 +379,155 @@
 
 ---
 
+## Stage 12 知识图谱接口
+
+### GET /api/private/learning/knowledge/nodes
+
+获取知识图谱节点列表。需 Bearer Token + owner role。
+
+**查询参数**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| nodeType | string | 否 | `skill/concept/project/goal/weakness/resource` |
+| status   | string | 否 | `active/archived` |
+| keyword  | string | 否 | 按 `name` 模糊过滤 |
+
+### POST /api/private/learning/knowledge/nodes
+
+新增知识图谱节点。需 Bearer Token + owner role。
+
+**请求体**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| nodeType     | string | 是 | 节点类型 |
+| name         | string | 是 | 1-128 字 |
+| slug         | string | 是 | 仅 `[a-z0-9-]` |
+| description  | string | 否 | 节点说明 |
+| status       | string | 否 | `active/archived` |
+| masteryLevel | string | 否 | `unknown/learning/familiar/proficient` |
+| importance   | int    | 否 | 默认 0 |
+| metadata     | object | 否 | 扩展元数据 |
+
+### PUT /api/private/learning/knowledge/nodes/:id
+
+更新知识图谱节点。需 Bearer Token + owner role。字段同 POST，全部可选。`40400` 当节点不存在。
+
+### DELETE /api/private/learning/knowledge/nodes/:id
+
+软删知识图谱节点。需 Bearer Token + owner role。返回 `{"id": xxx}`。`40400` 当节点不存在。
+
+### GET /api/private/learning/knowledge/edges
+
+获取知识图谱关系列表。需 Bearer Token + owner role。
+
+**查询参数**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| edgeType     | string | 否 | 指定关系类型 |
+| sourceNodeId | int    | 否 | 按源节点过滤 |
+| targetNodeId | int    | 否 | 按目标节点过滤 |
+
+### POST /api/private/learning/knowledge/edges
+
+新增知识图谱关系。需 Bearer Token + owner role。
+
+**请求体**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| sourceNodeId | int    | 是 | 源节点 ID |
+| targetNodeId | int    | 是 | 目标节点 ID |
+| edgeType     | string | 是 | 关系类型 |
+| weight       | int    | 否 | 默认 0 |
+| description  | string | 否 | 关系说明 |
+| metadata     | object | 否 | 扩展元数据 |
+
+### PUT /api/private/learning/knowledge/edges/:id
+
+更新知识图谱关系。需 Bearer Token + owner role。字段同 POST，全部可选。`40400` 当关系不存在。
+
+### DELETE /api/private/learning/knowledge/edges/:id
+
+软删知识图谱关系。需 Bearer Token + owner role。返回 `{"id": xxx}`。`40400` 当关系不存在。
+
+### POST /api/private/learning/knowledge/initialize
+
+从学习目标、计划/任务、公开技能、项目数据初始化知识图谱。需 Bearer Token + owner role。
+
+**请求体**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| sources       | string[] | 否 | `goals/plans/skills/projects` 子集，默认全量 |
+| overwriteAuto | bool     | 否 | 默认 `true` |
+
+### GET /api/private/learning/knowledge/summary
+
+获取知识图谱摘要。需 Bearer Token + owner role。
+
+### GET /api/private/learning/knowledge/goals/:goalId/graph
+
+获取目标一跳相关子图。需 Bearer Token + owner role。`40400` 当目标不存在或尚未关联图谱节点。
+
+### GET /api/private/learning/knowledge/goals/:goalId/next-path
+
+获取目标下一步学习路径建议。需 Bearer Token + owner role。`40400` 当目标不存在或尚未关联图谱节点。
+
+### GET /api/private/learning/knowledge/suggestions
+
+查询 AI 教练提出的上下文待确认建议。需 Bearer Token + owner role。
+
+**查询参数**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| status | string | 否 | `pending/accepted/rejected/expired`，默认 `pending` |
+| suggestionType | string | 否 | `weakness/resource/context_update/edge` |
+| goalId | int | 否 | 按学习目标过滤 |
+| conversationId | int | 否 | 按来源对话过滤 |
+
+### POST /api/private/learning/knowledge/suggestions
+
+创建 AI 教练上下文待确认建议。该接口只写 `pending` 建议，不直接写正式上下文。需 Bearer Token + owner role。
+
+**请求体**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| suggestionType | string | 是 | `weakness/resource/context_update/edge` |
+| goalId | int | 否 | 关联学习目标 |
+| sourceConversationId | int | 否 | 来源对话 |
+| sourceMessageId | int | 否 | 来源消息 |
+| title | string | 是 | 1-128 字，用户可读标题 |
+| description | string | 否 | 用户可读说明 |
+| payload | object | 是 | 确认后要转换的结构化内容 |
+| reason | string | 否 | AI 给出建议的依据 |
+
+### POST /api/private/learning/knowledge/suggestions/:id/accept
+
+用户确认 AI 建议，由 Go 后端在事务中转换为正式上下文。需 Bearer Token + owner role。
+
+**请求体**：可空；可传 `editedPayload` 和 `note`。`context_update` 仅支持 `target=learning_profile`、`updateType=profile_update`，确认后 patch 学习画像白名单字段并返回 `applied.profileUpdates`。
+
+### POST /api/private/learning/knowledge/suggestions/:id/reject
+
+忽略 AI 建议，只标记 `rejected` 和 `resolvedAt`，不删除记录、不写正式上下文。需 Bearer Token + owner role。
+
+**请求体**：可空；可传 `reason`。
+
+### GET /api/private/agent/conversations/:id/history
+
+通过 Go 后端代理获取 AI 教练对话历史，供后台聊天页点击历史会话回放。需 Bearer Token + owner role。
+
+**查询参数**：`limit`（默认 100，最大 100）、`before_id`（加载更早消息）。
+
+**响应 data**：`{"messages":[...],"hasMore":false,"nextBeforeId":1}`。
+
+---
+
 ## 快速验证
 
 ```bash
@@ -445,4 +594,48 @@ curl -X DELETE http://localhost:8080/api/admin/contacts/4 \
 
 # Stage 2: 无 token 访问 admin 接口（应返回 401）
 curl http://localhost:8080/api/admin/contacts
+
+# Stage 12: 灌入知识图谱 migration
+# mysql -u pp_app -p personal_profile --default-character-set=utf8mb4 < backend/migrations/20260624120000_knowledge_graph.sql
+
+# Stage 12: 灌入知识图谱 seed
+# mysql -u pp_app -p personal_profile --default-character-set=utf8mb4 < backend/migrations/seed_006_knowledge_graph.sql
+
+# Stage 12: 初始化知识图谱
+curl -X POST http://localhost:8080/api/private/learning/knowledge/initialize \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sources":["goals","skills","projects","plans"],"overwriteAuto":true}'
+
+# Stage 12: 节点列表
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/api/private/learning/knowledge/nodes?nodeType=skill"
+
+# Stage 12: 新增节点
+curl -X POST http://localhost:8080/api/private/learning/knowledge/nodes \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"nodeType":"resource","name":"LangGraph 官方文档","slug":"resource-langgraph-docs","importance":60}'
+
+# Stage 12: 关系列表
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8080/api/private/learning/knowledge/edges?edgeType=supports_goal"
+
+# Stage 12: 新增关系
+curl -X POST http://localhost:8080/api/private/learning/knowledge/edges \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sourceNodeId":1,"targetNodeId":2,"edgeType":"supports_goal","weight":80}'
+
+# Stage 12: 图谱摘要
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/api/private/learning/knowledge/summary
+
+# Stage 12: 目标相关子图
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/api/private/learning/knowledge/goals/1/graph
+
+# Stage 12: 目标下一步路径
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8080/api/private/learning/knowledge/goals/1/next-path
 ```
