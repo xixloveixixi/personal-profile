@@ -44,6 +44,7 @@ type KnowledgeSuggestionApplyResult struct {
 	Goal           *model.LearningGoal
 	Plan           *model.LearningPlan
 	Tasks          []model.LearningTask
+	Sync           *KnowledgeSyncResult
 }
 
 type KnowledgeSuggestionNodeApply struct {
@@ -523,6 +524,18 @@ func (r *KnowledgeSuggestionRepo) AcceptPlanUpdateSuggestion(input KnowledgeSugg
 		if err := tx.Save(suggestion).Error; err != nil {
 			return err
 		}
+		var syncResult *KnowledgeSyncResult
+		if input.GoalID != nil && *input.GoalID > 0 {
+			var err error
+			syncResult, err = SyncKnowledgeGoalTx(tx, KnowledgeSyncInput{
+				OwnerID: input.OwnerID,
+				GoalID:  *input.GoalID,
+				Scope:   []string{"plans", "resources"},
+			})
+			if err != nil {
+				return err
+			}
+		}
 
 		result = &KnowledgeSuggestionApplyResult{
 			Suggestion: suggestion,
@@ -530,6 +543,7 @@ func (r *KnowledgeSuggestionRepo) AcceptPlanUpdateSuggestion(input KnowledgeSugg
 			Edges:      []model.KnowledgeEdge{},
 			Plan:       &plan,
 			Tasks:      tasks,
+			Sync:       syncResult,
 		}
 		return nil
 	})

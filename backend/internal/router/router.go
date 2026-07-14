@@ -120,12 +120,14 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	knowledgeEdgeRepo := repository.NewKnowledgeEdgeRepo(db)
 	knowledgeBootstrapRepo := repository.NewKnowledgeBootstrapRepo(db)
 	knowledgeSuggestionRepo := repository.NewKnowledgeSuggestionRepo(db)
+	knowledgeSyncRepo := repository.NewKnowledgeSyncRepo(db)
 	knowledgeGraphHandler := handler.NewKnowledgeGraphHandler(
 		knowledgeNodeRepo,
 		knowledgeEdgeRepo,
 		learningGoalRepo,
 		knowledgeBootstrapRepo,
 		knowledgeSuggestionRepo,
+		knowledgeSyncRepo,
 	)
 
 	privateGroup := api.Group("/private")
@@ -163,6 +165,8 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.PUT("/learning/knowledge/edges/:id", knowledgeGraphHandler.UpdateEdge)
 	privateGroup.DELETE("/learning/knowledge/edges/:id", knowledgeGraphHandler.DeleteEdge)
 	privateGroup.POST("/learning/knowledge/initialize", knowledgeGraphHandler.Initialize)
+	privateGroup.GET("/learning/knowledge/integrity", knowledgeGraphHandler.GetIntegrity)
+	privateGroup.POST("/learning/knowledge/sync", knowledgeGraphHandler.SyncKnowledge)
 	privateGroup.GET("/learning/knowledge/summary", knowledgeGraphHandler.GetSummary)
 	privateGroup.GET("/learning/knowledge/goals/:goalId/graph", knowledgeGraphHandler.GetGoalGraph)
 	privateGroup.GET("/learning/knowledge/goals/:goalId/next-path", knowledgeGraphHandler.GetGoalNextPath)

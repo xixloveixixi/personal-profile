@@ -457,14 +457,36 @@ export default function LearningChatPage() {
     [loadSuggestions, messageApi],
   )
 
-  const handleRetryLastMessage = useCallback(() => {
-    const lastUserMessage = [...messages].reverse().find((item) => item.role === 'user')
-    if (!lastUserMessage?.content || sending) {
+  const handleRetryLastMessage = useCallback((failedAssistantMessageId: number | string) => {
+    if (sending) {
       return
     }
 
-    setInput(lastUserMessage.content)
-    messageApi.info('已回填上一条消息，可重新发送')
+    const failedAssistantIndex = messages.findIndex(
+      (item) => item.id === failedAssistantMessageId && item.role === 'assistant' && item.status === 'error',
+    )
+    if (failedAssistantIndex < 0) {
+      return
+    }
+
+    let previousUserIndex = -1
+    for (let index = failedAssistantIndex - 1; index >= 0; index -= 1) {
+      if (messages[index]?.role === 'user') {
+        previousUserIndex = index
+        break
+      }
+    }
+
+    const previousUserMessage = messages[previousUserIndex]
+    if (!previousUserMessage?.content) {
+      return
+    }
+
+    pendingTokensRef.current = ''
+    shouldScrollToBottomRef.current = true
+    setMessages((prev) => prev.filter((_, index) => index !== previousUserIndex && index !== failedAssistantIndex))
+    setInput(previousUserMessage.content)
+    messageApi.info('已回退上一条消息，可重新发送')
   }, [messageApi, messages, sending])
 
   const handleSend = useCallback(async () => {
@@ -787,7 +809,7 @@ export default function LearningChatPage() {
 
             {!isUser && item.status === 'error' ? (
               <div style={{ marginTop: 8 }}>
-                <Button size="small" onClick={handleRetryLastMessage} disabled={sending}>
+                <Button size="small" onClick={() => handleRetryLastMessage(item.id)} disabled={sending}>
                   重试上一条消息
                 </Button>
               </div>

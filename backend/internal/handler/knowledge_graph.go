@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
@@ -44,6 +46,7 @@ type KnowledgeGraphHandler struct {
 	goalRepo       *repository.LearningGoalRepo
 	bootstrapRepo  *repository.KnowledgeBootstrapRepo
 	suggestionRepo *repository.KnowledgeSuggestionRepo
+	syncRepo       *repository.KnowledgeSyncRepo
 }
 
 func NewKnowledgeGraphHandler(
@@ -52,6 +55,7 @@ func NewKnowledgeGraphHandler(
 	goalRepo *repository.LearningGoalRepo,
 	bootstrapRepo *repository.KnowledgeBootstrapRepo,
 	suggestionRepo *repository.KnowledgeSuggestionRepo,
+	syncRepo *repository.KnowledgeSyncRepo,
 ) *KnowledgeGraphHandler {
 	return &KnowledgeGraphHandler{
 		nodeRepo:       nodeRepo,
@@ -59,6 +63,7 @@ func NewKnowledgeGraphHandler(
 		goalRepo:       goalRepo,
 		bootstrapRepo:  bootstrapRepo,
 		suggestionRepo: suggestionRepo,
+		syncRepo:       syncRepo,
 	}
 }
 
@@ -111,6 +116,20 @@ type knowledgeEdgeReq struct {
 type knowledgeInitializeReq struct {
 	Sources       []string `json:"sources"`
 	OverwriteAuto *bool    `json:"overwriteAuto"`
+}
+
+type knowledgeSyncReq struct {
+	GoalID uint64   `json:"goalId"`
+	Scope  []string `json:"scope"`
+	DryRun bool     `json:"dryRun"`
+}
+
+type knowledgeNextPathStep struct {
+	Node                 *model.KnowledgeNode
+	Edge                 *model.KnowledgeEdge
+	Metadata             map[string]any
+	RelatedWeaknesses    []string
+	RecommendedResources []string
 }
 
 func toKnowledgeNodeDTO(node *model.KnowledgeNode) knowledgeNodeDTO {
@@ -404,6 +423,55 @@ func (h *KnowledgeGraphHandler) Initialize(c *gin.Context) {
 	})
 }
 
+func (h *KnowledgeGraphHandler) GetIntegrity(c *gin.Context) {
+	goalID, err := strconv.ParseUint(c.Query("goalId"), 10, 64)
+	if err != nil || goalID == 0 {
+		Fail(c, http.StatusBadRequest, 40001, "goalId 格式错误")
+		return
+	}
+	result, err := h.syncRepo.CheckIntegrity(getOwnerIDFromContext(c), goalID)
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "目标不存在")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "完整性检查失败")
+		return
+	}
+	OK(c, result)
+}
+
+func (h *KnowledgeGraphHandler) SyncKnowledge(c *gin.Context) {
+	var req knowledgeSyncReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		Fail(c, http.StatusBadRequest, 40001, "参数错误")
+		return
+	}
+	if req.GoalID == 0 {
+		Fail(c, http.StatusBadRequest, 40001, "goalId 不能为空")
+		return
+	}
+	result, err := h.syncRepo.SyncGoal(repository.KnowledgeSyncInput{
+		OwnerID: getOwnerIDFromContext(c),
+		GoalID:  req.GoalID,
+		Scope:   req.Scope,
+		DryRun:  req.DryRun,
+	})
+	if errors.Is(err, repository.ErrInvalidKnowledgeSyncInput) {
+		Fail(c, http.StatusBadRequest, 40001, "scope 非法")
+		return
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "目标不存在")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "同步失败")
+		return
+	}
+	OK(c, result)
+}
+
 func (h *KnowledgeGraphHandler) GetSummary(c *gin.Context) {
 	ownerID := getOwnerIDFromContext(c)
 	nodeCount, err := h.nodeRepo.CountByOwnerIDAndType(ownerID, "")
@@ -560,7 +628,7 @@ func (h *KnowledgeGraphHandler) GetGoalNextPath(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "查询失败")
 		return
 	}
-	steps := make([]gin.H, 0)
+	steps := make([]knowledgeNextPathStep, 0)
 	for i := range edges {
 		if edges[i].TargetNodeID != goalNode.ID {
 			continue
@@ -573,21 +641,27 @@ func (h *KnowledgeGraphHandler) GetGoalNextPath(c *gin.Context) {
 			continue
 		}
 		relatedWeaknesses, resources := h.collectKnowledgeRelatedSignals(ownerID, node.ID)
-		steps = append(steps, gin.H{
-			"nodeId":               node.ID,
-			"name":                 node.Name,
-			"nodeType":             node.NodeType,
-			"reason":               buildKnowledgeReason(edges[i].EdgeType, relatedWeaknesses, resources),
-			"relatedWeaknesses":    relatedWeaknesses,
-			"recommendedResources": resources,
+		steps = append(steps, knowledgeNextPathStep{
+			Node:                 node,
+			Edge:                 &edges[i],
+			Metadata:             toKnowledgeMetadataMap(node.Metadata),
+			RelatedWeaknesses:    relatedWeaknesses,
+			RecommendedResources: resources,
 		})
+	}
+	sort.SliceStable(steps, func(i, j int) bool {
+		return compareKnowledgeNextPathStep(steps[i], steps[j])
+	})
+	stepDTOs := make([]gin.H, 0, len(steps))
+	for _, step := range steps {
+		stepDTOs = append(stepDTOs, knowledgeNextPathStepDTO(step))
 	}
 	OK(c, gin.H{
 		"goal": gin.H{
 			"id":    goal.ID,
 			"title": goal.Title,
 		},
-		"steps": steps,
+		"steps": stepDTOs,
 	})
 }
 
@@ -772,6 +846,141 @@ func buildKnowledgeReason(edgeType string, weaknesses, resources []string) strin
 			return "该节点通过 supports_goal 直接支撑目标，且已关联推荐资料"
 		}
 		return "该节点通过 supports_goal 直接支撑目标"
+	}
+}
+
+func compareKnowledgeNextPathStep(a, b knowledgeNextPathStep) bool {
+	aTask := a.Metadata["source"] == "learning_task"
+	bTask := b.Metadata["source"] == "learning_task"
+	if aTask != bTask {
+		return aTask
+	}
+	if aTask && bTask {
+		if aDone, bDone := knowledgeStepDone(a), knowledgeStepDone(b); aDone != bDone {
+			return !aDone
+		}
+		if aFuture, bFuture := knowledgeStepFuture(a), knowledgeStepFuture(b); aFuture != bFuture {
+			return !aFuture
+		}
+		if aDate, bDate := knowledgeStepString(a, "planStartDate"), knowledgeStepString(b, "planStartDate"); aDate != bDate {
+			if aDate == "" {
+				return false
+			}
+			if bDate == "" {
+				return true
+			}
+			return aDate < bDate
+		}
+		if aSort, bSort := knowledgeStepInt(a, "taskSortOrder"), knowledgeStepInt(b, "taskSortOrder"); aSort != bSort {
+			return aSort < bSort
+		}
+		if aDue, bDue := knowledgeStepString(a, "dueDate"), knowledgeStepString(b, "dueDate"); aDue != bDue {
+			if aDue == "" {
+				return false
+			}
+			if bDue == "" {
+				return true
+			}
+			return aDue < bDue
+		}
+	}
+	if aRank, bRank := knowledgeFallbackEdgeRank(a.Edge.EdgeType), knowledgeFallbackEdgeRank(b.Edge.EdgeType); aRank != bRank {
+		return aRank < bRank
+	}
+	if a.Edge.Weight != b.Edge.Weight {
+		return a.Edge.Weight > b.Edge.Weight
+	}
+	if a.Node.Importance != b.Node.Importance {
+		return a.Node.Importance > b.Node.Importance
+	}
+	return a.Node.ID < b.Node.ID
+}
+
+func knowledgeNextPathStepDTO(step knowledgeNextPathStep) gin.H {
+	out := gin.H{
+		"nodeId":               step.Node.ID,
+		"name":                 step.Node.Name,
+		"nodeType":             step.Node.NodeType,
+		"reason":               buildKnowledgeReason(step.Edge.EdgeType, step.RelatedWeaknesses, step.RecommendedResources),
+		"relatedWeaknesses":    step.RelatedWeaknesses,
+		"recommendedResources": step.RecommendedResources,
+	}
+	if source := knowledgeStepString(step, "source"); source != "" {
+		out["source"] = source
+	}
+	if planID := knowledgeStepUint(step, "planId"); planID > 0 {
+		out["planId"] = planID
+	}
+	if taskID := knowledgeStepUint(step, "sourceId"); taskID > 0 && knowledgeStepString(step, "source") == "learning_task" {
+		out["taskId"] = taskID
+	} else if taskID := knowledgeStepUint(step, "taskId"); taskID > 0 {
+		out["taskId"] = taskID
+	}
+	if planStartDate := knowledgeStepString(step, "planStartDate"); planStartDate != "" {
+		out["planStartDate"] = planStartDate
+	}
+	out["taskSortOrder"] = knowledgeStepInt(step, "taskSortOrder")
+	if status := knowledgeStepString(step, "taskStatus"); status != "" {
+		out["status"] = status
+	}
+	return out
+}
+
+func knowledgeStepDone(step knowledgeNextPathStep) bool {
+	status := knowledgeStepString(step, "taskStatus")
+	return status == "completed" || status == "skipped"
+}
+
+func knowledgeStepFuture(step knowledgeNextPathStep) bool {
+	start := knowledgeStepString(step, "planStartDate")
+	return start != "" && start > time.Now().Format("2006-01-02")
+}
+
+func knowledgeFallbackEdgeRank(edgeType string) int {
+	switch edgeType {
+	case "next_step":
+		return 0
+	case "has_weakness":
+		return 1
+	case "recommended_resource":
+		return 2
+	case "supports_goal":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func knowledgeStepString(step knowledgeNextPathStep, key string) string {
+	value, _ := step.Metadata[key].(string)
+	return value
+}
+
+func knowledgeStepInt(step knowledgeNextPathStep, key string) int {
+	switch value := step.Metadata[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	case int64:
+		return int(value)
+	default:
+		return 0
+	}
+}
+
+func knowledgeStepUint(step knowledgeNextPathStep, key string) uint64 {
+	switch value := step.Metadata[key].(type) {
+	case float64:
+		return uint64(value)
+	case int:
+		return uint64(value)
+	case int64:
+		return uint64(value)
+	case uint64:
+		return value
+	default:
+		return 0
 	}
 }
 

@@ -2594,3 +2594,140 @@
 - [x] `plan_update.accept` 自动同步当前目标图谱的契约已冻结。
 - [x] `next-path` 时间线排序契约已冻结。
 - [ ] `integrity` / `sync` 后端实现和 curl 验收通过。
+
+## 2026-07-12（Stage 12 Day 10 图谱同步后端闭环）
+
+### 今日目标
+- 完成 Day 10 后端闭环：`integrity` / `sync` 接口、`plan_update.accept` 自动同步、`next-path` 时间线排序。
+
+### 今日完成
+- 新增 `KnowledgeSyncRepo`，提供目标级图谱完整性检查和幂等同步能力。
+- 新增 `GET /api/private/learning/knowledge/integrity` 和 `POST /api/private/learning/knowledge/sync` 路由。
+- `plans` scope 可同步目标节点、任务节点和 `supports_goal` 关系。
+- `resources` scope 可从任务描述的明确资料前缀中提取资料，生成 resource 节点，并补齐 task/resource/goal 的 `recommended_resource` 关系。
+- `weaknesses` scope 支持同步已确认 weakness 建议或已有可归属目标的 weakness 节点关系，不从画像文本猜测。
+- `plan_update.accept` 在同一事务内创建 plan/tasks 后自动执行目标图谱同步，并在 `applied.sync` 返回统计。
+- `next-path` 对 `learning_task` 来源节点按未完成优先、当前/过去计划优先、计划开始时间、任务 `sortOrder`、任务 due date、边权重、节点重要度排序，并返回 `source/planId/taskId/planStartDate/taskSortOrder/status`。
+- 新增 repository 纯函数测试，覆盖资料提取、scope 校验和 resource slug 稳定性。
+- subagent 尝试两次：Bernoulli 因外部模型连接中断退出，Gauss 后续不可恢复且未留下 diff；主线程接管实现并完成验收。
+
+### 当前阻塞
+- 前端聊天页对 `goal_update` / `plan_update` 建议卡片的真实浏览器点击验收仍未完成，沿用 2026-07-07 阻塞记录。
+- AI Coach 计划生成/聊天是否实际引用图谱依据仍需后续联调验收。
+
+### 关键决策
+- Day 10 只做后端闭环，不做高级调试页入口。
+- 同步逻辑复用一个 repository 层入口，避免手动 sync 与 `plan_update.accept` 自动同步两条路径漂移。
+- 写入型验收继续使用临时业务数据，验收后通过 API 软删清理。
+
+### 验收结果
+- `GOCACHE=/private/tmp/personal-profile-go-build go test ./...` 通过。
+- `GOCACHE=/private/tmp/personal-profile-go-build go build ./...` 通过。
+- `npm run harness:check` 通过，0 error。
+- 本机 Go 后端使用 root DSN 启动成功；新路由已注册。
+- 手动 sync curl 等价验收通过：
+  - 临时目标 `goalId=15`，计划 `planJulyId=18` / `planAugId=19`，任务 `taskJulyId=81` / `taskAugId=82`。
+  - sync 前 integrity 返回 `goal_node_missing`、`plan_task_missing_supports_goal`、`task_resource_text_not_synced`。
+  - 首次 `POST /knowledge/sync` 创建 6 个节点、8 条边，`issuesAfter=[]`。
+  - 第二次 `POST /knowledge/sync` 未重复创建节点或边（created 均为 0），`issuesAfter=[]`。
+  - `next-path` 中 2026-07-01 计划任务排在 2026-08-01 计划任务前，并返回任务资料。
+  - 临时 goal / plans / tasks 已通过 API 删除。
+- `plan_update.accept` 自动同步验收通过：
+  - 临时目标 `goalId=16`，建议 `suggestionId=25`。
+  - accept 返回 `applied.plan.id=20`、`applied.tasks=1`、`applied.sync.nodeSummary.created=3`、`applied.sync.edgeSummary.created=3`、`issuesAfter=[]`。
+  - accept 后直接查 integrity 返回空 issues，next-path 能读到新任务和 `LangGraph 文档` 资料。
+  - 临时 goal / plan 已通过 API 删除；accepted suggestion 保留审计记录。
+
+### Gate 状态
+- [x] `GET /api/private/learning/knowledge/integrity?goalId=<id>` 能列出当前目标图谱缺口，并给出可修复 evidence。
+- [x] `POST /api/private/learning/knowledge/sync` 能按目标幂等补齐任务节点、`supports_goal`、资料节点、`recommended_resource` 关系。
+- [x] `plan_update.accept` 后无需手动 initialize，当前目标图谱能读到新计划任务和任务资料。
+- [x] `next-path` 对学习任务按计划时间线和 `learning_task.sort_order` 排序，当前月任务优先于未来月份任务。
+
+## 2026-07-12（Stage 12 AI 待确认卡片确定性兜底）
+
+### 今日目标
+- 修复用户验收发现的“Agent 评估了计划但没有创建待确认卡片”问题，避免只依赖模型主动调用工具。
+
+### 今日完成
+- 在 `agent-service/app/api/chat.py` 增加高置信结构化输入兜底：
+  - 本轮 `_allows_write_tools()` 为 true。
+  - 模型没有创建对应 `propose_context_suggestion`。
+  - 用户输入包含目标/计划、时间或相对周期、频率、阶段任务或任务清单、跟踪/计划语境。
+- 兜底创建 `pending` 建议，不写正式目标、计划或画像。
+- 支持通用结构，不局限四周计划：
+  - 明确日期范围，如 `2026-07-13 到 2026-08-09`。
+  - 相对周期，如 `接下来 3 周`。
+  - 频率，如 `每天 1h`、`每周 5 小时`。
+  - 阶段任务，如 `W1/W2`、`第一周/第二周`。
+  - 行内任务清单，如 `Gin、MySQL、项目整合`。
+- 兜底按 suggestion type 去重：模型已创建 `goal_update` 或 `plan_update` 时，不重复创建同类型卡片。
+- 去重只认可已成功创建的 `propose_context_suggestion` 工具结果；如果模型调用工具但返回错误，兜底仍会补卡。
+- 后端 suggestions API 调用失败时，兜底以工具结果事件返回错误，不让整轮聊天直接失败。
+- 兜底结果通过 SSE `fallback_context_suggestions` 工具事件输出，便于调试；前端仍通过现有 `loadSuggestions()` 展示卡片。
+- 更新 `pitfalls.md`，新增“AI 工具开放不等于工具实际调用”。
+
+### 当前阻塞
+- AI Coach 计划生成/聊天是否实际引用图谱依据仍需后续联调验收。
+
+### 关键决策
+- 兜底不是“四周计划”特判，而是“可安全落成待确认目标/计划卡片的结构化输入”。
+- 对普通问答保持不创建卡片：如“Go 并发怎么学？”、“这个版本怎么样？”、“我想学 Go”。
+- 当前仍按既有契约创建新的 `plan_update` 草稿；不承诺替换已有 draft 计划，除非后续单独冻结 `planId` 更新语义。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache python3 -m py_compile agent-service/app/api/chat.py` 通过。
+- 函数级样例通过：
+  - 秋招后端岗 + 2026-07-13 到 2026-08-09 + 周中每天 2h + W1-W4 + 跟踪语境 -> `goal_update` + `plan_update`。
+  - 接下来 3 周每天 1h + 第一周/第二周/第三周 + 跟踪语境 -> `plan_update`。
+  - 每周 5 小时 + `Gin、MySQL、项目整合` + 计划跟踪语境 -> `plan_update`。
+  - `Go 并发怎么学？` / `这个版本怎么样？` / `我想学 Go` -> 不生成兜底建议。
+  - `propose_context_suggestion` 成功结果参与兜底去重；错误结果不参与去重。
+- 用户已在真实浏览器完成前端聊天页验收：`goal_update` / `plan_update` 建议卡片可展示、确认和忽略。
+
+### Gate 状态
+- [x] Agent 服务具备确定性兜底，避免“工具开放但模型没调用”导致无卡片。
+- [x] 兜底仍只创建 pending 建议，不写正式目标 / 计划 / 画像。
+- [x] 前端聊天页对 `goal_update` / `plan_update` 建议卡片的展示、确认和忽略浏览器验收通过。
+
+## 2026-07-13（Stage 12 AI Coach 图谱引用验收收尾）
+
+### 今日目标
+- 复验 Stage 12 剩余 Gate E：AI Coach 计划生成和聊天回答是否真实读取目标相关子图，并把依据体现在用户可读输出中。
+
+### 今日完成
+- 启动并复用本机 Go 后端 `:8080` 和 agent-service `:8001`。
+- 对当前真实目标 `goalId=17` 先执行图谱同步，确认目标节点已存在。
+- 创建临时验收图谱数据：
+  - skill 节点：`Stage12 验收 Go 并发与 Gin 工程化`。
+  - weakness 节点：`Stage12 验收薄弱点：Go 并发和 Gin 工程化经验不足`。
+  - resource 节点：`Stage12 验收资料：Go by Example Goroutines + Gin 官方文档`。
+  - 关系覆盖 `supports_goal`、`has_weakness`、`recommended_resource`。
+- Go API 验收通过：
+  - `GET /api/private/learning/knowledge/goals/17/graph` 返回目标、临时 skill / weakness / resource 节点，`missingSignals=[]`。
+  - `GET /api/private/learning/knowledge/goals/17/next-path` 返回 Go/Gin 工程化步骤，并带出薄弱点和推荐资料。
+- Agent 计划生成验收通过：
+  - `POST /api/generate/plan` 返回 200。
+  - 计划描述和任务描述明确引用 Go 并发、Gin 工程化薄弱点、Go by Example / Gin 官方文档和 next path。
+  - 用户可读版本复测未出现 `nodeId`、`edgeId`、`supports_goal`、`recommended_resource`、`has_weakness` 等内部实现词。
+- Agent 聊天验收通过：
+  - `POST /api/chat` SSE 中实际调用 `get_coach_context(goal_id=17)` 和 `get_goal_related_graph(goal_id=17)`。
+  - 最终回答覆盖“已具备什么 / 薄弱点 / 项目证明 / 下一步最该做什么”，并引用 Go/Gin 薄弱点、Go by Example 和 Gin 官方文档。
+- 临时节点 `id=230/231/232` 和关系 `id=481-485` 已通过 API 删除，复查 `keyword=Stage12` 无残留。
+
+### 当前阻塞
+- 无。
+
+### 关键决策
+- Gate E 采用真实 Agent 服务 + 临时可清理图谱数据做正向验收；不依赖旧的 `goalId=13` 历史草稿数据，因为该目标已不存在。
+- 计划生成输出既要体现图谱依据，也不能把内部图谱字段暴露给用户。
+
+### 验收结果
+- `GET /knowledge/goals/17/graph`：`missingSignals=[]`，包含目标、Go/Gin skill、weakness、resource 及三类关系。
+- `GET /knowledge/goals/17/next-path`：返回 Go/Gin 下一步，`relatedWeaknesses` 和 `recommendedResources` 非空。
+- `POST /api/generate/plan`：返回计划和 5 个任务，内容体现目标子图依据。
+- `POST /api/chat`：SSE 工具调用和最终回答均证明聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步建议。
+
+### Gate 状态
+- [x] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [x] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。

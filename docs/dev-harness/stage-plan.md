@@ -716,8 +716,8 @@
 - [x] 若进入语义分流实现，是否先补充并冻结 `goal_update` / `plan_update` schema/API payload 契约？
 - [x] 是否明确本阶段验收方式：migration/seed 执行、curl 接口验证、浏览器工作台验证、AI 计划生成验证、`go build ./...`、`npm run build`、agent-service 导入/启动验证？
 - [x] 是否确认不新增图数据库，继续使用 MySQL 表结构表达图谱？
-- [ ] 若进入 Day 10 图谱同步实现，是否先完成 `integrity` / `sync` 后端闭环，再考虑高级调试页入口？
-- [ ] 是否明确 Day 10 验收方式：curl 检查 integrity、sync 幂等、goal graph missingSignals 消除、next-path 7 月任务排在 8 月任务前、`go test/build`、`npm run harness:check`？
+- [x] 若进入 Day 10 图谱同步实现，是否先完成 `integrity` / `sync` 后端闭环，再考虑高级调试页入口？
+- [x] 是否明确 Day 10 验收方式：curl 检查 integrity、sync 幂等、goal graph missingSignals 消除、next-path 7 月任务排在 8 月任务前、`go test/build`、`npm run harness:check`？
 
 #### Gate E：验证闸门
 
@@ -738,14 +738,14 @@
 - [x] `context_update/profile_update` accept 写入 `learning_profile` 白名单字段的后端与前端验收通过。
 - [x] `goal_update` / `plan_update` 语义分流契约已补充：确认后分别写入 `learning_goal` 与 `learning_plan` / `learning_task`。（文档冻结）
 - [x] `goal_update` / `plan_update` accept 写入正式目标和计划的后端 curl 验收通过。
-- [ ] 前端聊天页对 `goal_update` / `plan_update` 建议卡片的展示、确认和忽略浏览器验收通过。
+- [x] 前端聊天页对 `goal_update` / `plan_update` 建议卡片的展示、确认和忽略浏览器验收通过。
 - [x] Agent 生成建议时能把同一对话拆成目标卡片和计划卡片，且不会把短期计划写入 `learningPreference`。
-- [ ] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
-- [ ] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
-- [ ] `GET /api/private/learning/knowledge/integrity?goalId=<id>` 能列出当前目标图谱缺口，并给出可修复 evidence。
-- [ ] `POST /api/private/learning/knowledge/sync` 能按目标幂等补齐任务节点、`supports_goal`、资料节点、`recommended_resource` 和已确认薄弱点关系。
-- [ ] `plan_update.accept` 后无需手动 initialize，当前目标图谱能读到新计划任务和任务资料。
-- [ ] `next-path` 对学习任务按计划时间线和 `learning_task.sort_order` 排序，当前月任务优先于未来月份任务。
+- [x] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
+- [x] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+- [x] `GET /api/private/learning/knowledge/integrity?goalId=<id>` 能列出当前目标图谱缺口，并给出可修复 evidence。
+- [x] `POST /api/private/learning/knowledge/sync` 能按目标幂等补齐任务节点、`supports_goal`、资料节点、`recommended_resource` 和已确认薄弱点关系。
+- [x] `plan_update.accept` 后无需手动 initialize，当前目标图谱能读到新计划任务和任务资料。
+- [x] `next-path` 对学习任务按计划时间线和 `learning_task.sort_order` 排序，当前月任务优先于未来月份任务。
 - [x] `go build ./...` 通过。
 - [x] `npm run build` 通过。
 - [x] agent-service 导入 / 启动验证通过。

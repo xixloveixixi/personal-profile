@@ -392,6 +392,7 @@ func (h *KnowledgeGraphHandler) AcceptSuggestion(c *gin.Context) {
 			"goal":           goalDTO,
 			"plan":           planDTO,
 			"tasks":          taskDTOs,
+			"sync":           result.Sync,
 		},
 	})
 }
