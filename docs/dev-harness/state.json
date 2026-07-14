@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "harnessMode": "lightweight",
-  "currentStage": "阶段 12 私有学习知识图谱（FB-9）",
+  "currentStage": "阶段 13 面试复盘与 Notion 证据库（FB-10）",
   "currentFsmState": "contract",
   "stagePlanPath": "docs/dev-harness/stage-plan.md",
   "apiContractPath": "docs/dev-harness/api-contract.md",
   "schemaPath": "docs/dev-harness/schema.md",
   "progressLogPath": "docs/dev-harness/progress-log.md",
   "pitfallsPath": "docs/dev-harness/pitfalls.md",
-  "lastHarnessCheck": "2026-06-20",
+  "lastHarnessCheck": "2026-07-14",
   "notes": [
     "This file is the machine-readable Harness state. Markdown files remain the human-readable plan, contract, log, and pitfalls.",
     "Gate C remains user-owned. Do not auto-check learning items from this file or from scripts."

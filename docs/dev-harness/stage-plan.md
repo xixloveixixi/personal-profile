@@ -630,7 +630,7 @@
 
 ---
 
-## 当前阶段：阶段 12 私有学习知识图谱（FB-9）
+## 阶段 12 私有学习知识图谱（FB-9）（已完成）
 
 > 状态：REQUIREMENT / CONTRACT，已根据用户验收反馈调整用户侧定位：图谱是内部实现，普通用户入口回到 AI 教练聊天页。
 > 设计文档：`docs/superpowers/specs/2026-06-15-learning-knowledge-graph-design.md`
@@ -786,6 +786,132 @@
 - [x] 阶段 11 Gate E/F 全部通过。
 - [x] 设计文档已确认：`docs/superpowers/specs/2026-06-15-learning-knowledge-graph-design.md`。
 - [x] 用户确认进入阶段 12 REQUIREMENT。
+
+---
+
+## 当前阶段：阶段 13 面试复盘与 Notion 证据库（FB-10）
+
+> 状态：REQUIREMENT / CONTRACT，设计、接口和表结构已冻结，尚未进入编码。
+> 设计文档：`docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`
+
+### 阶段目标
+
+在现有学习工作台、AI Coach、知识图谱和建议确认流之上，新增私有面试复盘模块。用户上传包含问题与回答的文档，校正结构后生成不含数值评分、带证据来源的逐题复盘；系统自动检索 Notion 专用资料数据库中的项目、实习和经历页面，并把薄弱点和改进计划作为待确认建议接回现有学习闭环。
+
+### 本阶段做什么
+
+- 支持 `.docx` / `.md` / `.txt` 问答文档和可选简历上传。
+- 自动解析并允许用户增删、编辑、排序问答。
+- 保存公司、岗位、轮次、日期、可选 JD 摘要和结构化简历摘要。
+- 新增复盘列表、新建流程和双栏报告详情页。
+- 为每道题生成证据、问题判断、改进框架、关键知识点和按需参考答案。
+- 使用隔离的 Supabase 私有向量索引检索 Notion 专用资料数据库，展示页面级标题与 URL。
+- 生成 `weakness` / `plan_update` pending 建议，用户确认后才写正式知识上下文、学习计划和任务。
+- 最小化保留敏感材料：不保存原始文件和简历全文。
+
+### 本阶段不做什么
+
+- 不支持 PDF/OCR、旧版 `.doc`、宏文档、音频或语音转写。
+- 不做模拟面试、实时 Copilot、自动追问或跨场趋势分析。
+- 不做整体、维度或逐题数值评分。
+- 不把 Notion 暴露为用户上传或“同步材料”步骤。
+- 不复用公开 `knowledge_vectors`，不允许公开 Chat 访问私有 Notion 内容。
+- 不允许 AI 编造个人项目、实习职责、业务数据或 Notion 引用。
+- 不允许 AI 绕过 pending 建议直接改画像、图谱、目标、计划或任务。
+
+### Stage 13 设计决策（2026-07-14 冻结）
+
+- **输入边界**：问答文档必填，本次简历和 JD 可选；问答必须在分析前由用户校正确认。
+- **来源边界**：Notion 是长期个人证据库，不是本次上传材料；用户侧不展示同步按钮，后台仅维护可重建索引。
+- **引用边界**：来源分为本次回答、本次简历、Notion 页面和 AI 通用建议。Notion 引用只展示页面标题与 URL，并必须通过服务端 allowlist 校验。
+- **事实边界**：Notion 与回答冲突时标记待确认；无个人依据时只能生成通用知识或表达模板，不能生成新的个人经历。
+- **隐私边界**：原始文件和简历全文解析后删除；MySQL 只保存结构化问答、摘要、报告和引用。
+- **存储边界**：MySQL 是复盘业务真源；Supabase 私有索引是可重建检索缓存，与公开知识库物理隔离。
+- **写入边界**：复盘生成的薄弱点和计划只创建 pending `knowledge_suggestion`；确认后复用 Stage 12 事务写正式数据。
+- **重试边界**：解析失败需要重新上传文件；分析失败可基于已保存草稿直接 retry。
+- **UI 决策**：报告桌面端左侧阅读、右侧行动；移动端上下排列，不做标签页分割主要证据与行动。
+
+### 闸门检查
+
+#### Gate A：需求闸门
+
+- [x] 是否确认第一版只做文档复盘，不做 PDF、录音、模拟面试和数值评分？
+- [x] 是否确认 Notion 是长期证据库，不是每次复盘的上传或同步材料？
+- [x] 是否确认输出必须包含逐题证据、改进框架、按需参考答案和待确认行动？
+- [x] 是否确认个人经历无材料依据时禁止编造，只能标记缺少证据？
+
+#### Gate B：设计闸门
+
+- [x] `schema.md` 中 `interview_review` / `interview_review_question` / `interview_review_citation` DDL 是否已冻结？
+- [x] `knowledge_suggestion.source_interview_review_id` 扩展是否已冻结？
+- [x] Supabase 私有 Notion 索引表和 owner 隔离规则是否已冻结？
+- [x] `api-contract.md` 中复盘 CRUD、parse、analyze、retry、reference-answer 接口是否已冻结？
+- [x] 是否确认引用 allowlist、Notion 冲突和无命中降级规则？
+- [x] 是否确认双栏报告、移动端上下布局和建议确认流？
+
+#### Gate C：学习闸门
+
+- [ ] 是否了解 multipart 文件上传、MIME/文件签名校验和临时文件清理？
+- [ ] 是否了解 `.docx` / Markdown / text 的最小解析方式和问答结构校正流程？
+- [ ] 是否了解 Notion database/page/block API、分页和 `last_edited_time`？
+- [ ] 是否了解向量索引分区、citation allowlist 和私有/公开检索隔离？
+- [ ] 是否了解异步状态机、幂等 analyze 和 stale task 恢复？
+
+#### Gate D：编码闸门
+
+- [x] 是否明确影响范围：Harness/SDD、Supabase SQL、backend model/repository/handler/router、agent-service parse/analyze/retrieval、`lib/api/private.ts`、admin 菜单与复盘页面？
+- [x] 是否确认新增 Python/Notion/embedding 依赖前先锁定版本并回看本阶段设计？
+- [x] 是否确认先完成 parse + 草稿校正小闭环，再进入 analyze + 引用 + 建议闭环？
+- [x] 是否明确验收方式：parser fixture、curl、真实 Notion 页面引用、建议 accept、桌面/移动端浏览器和全量 build/test？
+
+#### Gate E：验证闸门
+
+- [ ] `.docx` / `.md` / `.txt` 均能解析，问答可增删、编辑和排序。
+- [ ] 原始文件和简历全文在解析后不可恢复。
+- [ ] Notion 命中时逐题报告显示正确页面标题和 URL。
+- [ ] Notion 无命中时显示 AI 通用建议，不生成虚假个人经历或引用。
+- [ ] 回答与 Notion 冲突时显示待确认和双方依据。
+- [ ] 按需参考答案能生成、保存并遵守同一引用规则。
+- [ ] weakness / plan_update 建议确认后分别写入知识上下文和学习计划/任务。
+- [ ] 未确认、忽略或过期建议不写正式数据。
+- [ ] Notion 不可用、AI 超时、非法文件、解析为空和无效引用均有明确错误或降级。
+- [ ] owner 数据隔离、私有索引隔离和公开 Chat 负例通过。
+- [ ] `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
+- [ ] 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
+
+#### Gate F：沉淀闸门
+
+- [ ] `progress-log.md` 已更新。
+- [ ] 新踩坑已写入 `pitfalls.md`（如有）。
+- [ ] 下一阶段范围已明确。
+
+### 节奏建议
+
+| 天数 | 目标 | 产出 |
+| --- | --- | --- |
+| Day 1 | 确认设计、schema、API 与私有索引契约 | spec + Harness/SDD 冻结 |
+| Day 2 | MySQL migration/model/repository + Supabase 私有索引 SQL | 数据层可迁移、索引隔离可验证 |
+| Day 3 | 文档 parse + 临时文件清理 + parser tests | 三种格式返回可校正问答 |
+| Day 4 | Go 草稿 API + 前端新建/校正流程 | parse 小闭环浏览器可用 |
+| Day 5 | Notion 私有检索 + citation allowlist | 真实页面检索与引用可验证 |
+| Day 6 | 异步 analyze + 报告持久化 + retry | 报告生成状态机闭环 |
+| Day 7 | 双栏报告 + 按需参考答案 | 来源可读、参考答案可生成 |
+| Day 8 | weakness / plan_update 建议联动 + 全量验收 | 复盘进入学习闭环 |
+
+### 降级策略
+
+- `.docx` 结构复杂：只提取段落和表格文本，无法识别时进入手动校正，不做版式还原。
+- Notion 暂不可用：使用最近私有索引；无缓存时只用本次材料和 AI 通用建议。
+- embedding 服务不可用：使用已缓存向量；新页面暂不参与本轮，不降级到公开索引。
+- LLM 结构化输出两次失败：标记 `failed/analysis`，保留草稿允许 retry。
+- 前端联动耗时：先完成列表、新建、校正和报告，再接建议确认；不删除建议确认边界。
+
+### 进入前置条件
+
+- [x] 阶段 12 Gate E/F 已通过。
+- [x] 用户已确认完整设计和报告布局。
+- [x] schema / API / 总 SDD 已同步冻结。
+- [ ] 用户亲自确认 Stage 13 Gate C 后方可编码。
 
 ---
 

@@ -1,7 +1,7 @@
 # API 契约文档
 
 > 业务后端开发前必须先在此文件中冻结接口契约。
-> 当前阶段：Stage 12 / FB-9 私有学习知识图谱 — 冻结知识图谱私有接口契约。
+> 当前阶段：Stage 13 / FB-10 面试复盘与 Notion 证据库 — 冻结文档复盘、来源引用和待确认行动接口契约。
 > 权威源：`tech_design/ai-learning-platform/SDD-AI学习规划与成长记录平台.md` 第 9 章。
 > 本文件是"将进入实现"的子集，必须先于 handler 代码存在。
 
@@ -1493,6 +1493,7 @@
   | suggestionType | string | 否 | `weakness/resource/context_update/edge/goal_update/plan_update` |
   | goalId | int | 否 | 按学习目标过滤 |
   | conversationId | int | 否 | 按来源对话过滤 |
+  | reviewId | int | 否 | 按来源面试复盘过滤（Stage 13） |
 - **成功响应 data**：
   ```json
   [
@@ -1503,6 +1504,7 @@
       "goalId": 21,
       "sourceConversationId": 88,
       "sourceMessageId": 991,
+      "sourceInterviewReviewId": null,
       "title": "你可能卡在 Graph-RAG 的评估方式",
       "description": "AI 根据刚才的对话判断，你对如何验证 Graph-RAG 效果还缺少明确方法。",
       "payload": {
@@ -1537,6 +1539,7 @@
   | goalId | int | 否 | 关联学习目标 |
   | sourceConversationId | int | 否 | 来源对话 ID |
   | sourceMessageId | int | 否 | 来源消息 ID |
+  | sourceInterviewReviewId | int | 否 | 来源面试复盘 ID（Stage 13） |
   | title | string | 是 | 1-128 字，用户可读标题 |
   | description | string | 否 | 用户可读说明 |
   | payload | object | 是 | 确认后要写入的结构化内容 |
@@ -1687,6 +1690,281 @@
 - **关联表**：`knowledge_suggestion`。
 - **备注**：reject 不删除记录，不写正式上下文；相同 `dedupe_key` 后续不得再次创建 pending 建议，除非用户主动清理或重新打开建议。
 
+## 已冻结接口（Stage 13 / FB-10）
+
+> 状态：✅ 已冻结于 2026-07-14，编码前仍需用户亲自确认 Stage 13 Gate C。
+> 共同要求：Bearer Token + role=owner；所有 review/question/citation 查询必须附带当前 `owner_id`。
+> 设计源：`docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`。
+
+### 通用复盘 DTO
+
+```json
+{
+  "id": 41,
+  "title": "字节跳动后端二面复盘",
+  "company": "字节跳动",
+  "position": "后端开发",
+  "interviewRound": "二面",
+  "interviewDate": "2026-07-14",
+  "status": "completed",
+  "failureStage": null,
+  "failureMessage": null,
+  "jdSummary": "负责高并发服务与消息系统建设",
+  "resumeSummary": {
+    "targetRole": "后端开发",
+    "skills": ["Go", "MySQL", "Kafka"],
+    "experiences": [
+      { "organization": "示例公司", "role": "后端实习生", "highlights": ["参与消息平台建设"] }
+    ],
+    "projects": [
+      { "name": "消息平台重构", "role": "核心开发", "highlights": ["补充幂等与失败补偿"] }
+    ]
+  },
+  "knowledgeStatus": "fresh",
+  "knowledgeSnapshotAt": "2026-07-14T16:00:00+08:00",
+  "analysisVersion": "interview-review-v1",
+  "report": {
+    "overallSummary": "项目背景扎实，但技术取舍依据表达不足。",
+    "strengths": [
+      { "title": "真实项目证据充分", "description": "能够连接业务场景与技术方案。", "citationIds": [901] }
+    ],
+    "risks": [
+      { "title": "故障补偿边界不清晰", "description": "遗漏幂等键生命周期。", "citationIds": [902, 903] }
+    ],
+    "actionSuggestionIds": [301, 302]
+  },
+  "questions": [
+    {
+      "id": 501,
+      "sortOrder": 1,
+      "question": "如何处理消息重复消费？",
+      "answer": "通过业务唯一键做幂等。",
+      "analysis": {
+        "summary": "方向正确，但缺少生命周期和失败补偿。",
+        "findings": ["没有说明唯一键保存周期"],
+        "improvementFramework": ["先说明重复来源", "再说明幂等边界", "最后说明补偿与验证"],
+        "keyPoints": ["幂等键", "去重窗口", "失败补偿"],
+        "evidenceCitationIds": [902, 903],
+        "personalEvidenceStatus": "supported"
+      },
+      "referenceAnswer": null,
+      "referenceAnswerGeneratedAt": null,
+      "citations": [
+        {
+          "id": 902,
+          "sourceType": "answer",
+          "sourceTitle": "本次回答",
+          "sourceUrl": null
+        },
+        {
+          "id": 903,
+          "sourceType": "notion",
+          "sourceTitle": "消息平台重构",
+          "sourceUrl": "https://www.notion.so/example"
+        }
+      ]
+    }
+  ],
+  "suggestions": [],
+  "createdAt": "2026-07-14T15:30:00+08:00",
+  "updatedAt": "2026-07-14T16:01:00+08:00"
+}
+```
+
+- `status`：`draft/parsing/ready/analyzing/completed/failed`。
+- `failureStage`：`parse/analysis/null`。
+- `knowledgeStatus`：`not_used/fresh/cached/unavailable`。
+- `sourceType`：`answer/resume/notion/ai_general`。
+- `personalEvidenceStatus`：`supported/conflict/missing`。
+- 报告不得返回整体、维度或逐题数值评分字段。
+
+### GET /api/private/learning/interview-reviews
+
+- **作用**：分页查询 owner 的面试复盘历史。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：
+  | 字段 | 类型 | 必填 | 说明 |
+  | --- | --- | --- | --- |
+  | page | int | 否 | 默认 1，最小 1 |
+  | pageSize | int | 否 | 默认 20，范围 1-50 |
+  | status | string | 否 | 复盘状态 |
+  | keyword | string | 否 | 匹配 title/company/position |
+- **成功响应 data**：
+  ```json
+  {
+    "items": [
+      {
+        "id": 41,
+        "title": "字节跳动后端二面复盘",
+        "company": "字节跳动",
+        "position": "后端开发",
+        "interviewRound": "二面",
+        "interviewDate": "2026-07-14",
+        "status": "completed",
+        "knowledgeStatus": "fresh",
+        "questionCount": 6,
+        "pendingActionCount": 2,
+        "updatedAt": "2026-07-14T16:01:00+08:00"
+      }
+    ],
+    "page": 1,
+    "pageSize": 20,
+    "total": 1
+  }
+  ```
+- **错误码**：`40001` / `40100` / `40300` / `50000`。
+- **关联表**：`interview_review`、`interview_review_question`、`knowledge_suggestion`。
+
+### POST /api/private/learning/interview-reviews
+
+- **作用**：创建一条 metadata 草稿；原始 JD 不在此接口持久化。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  ```json
+  {
+    "title": "字节跳动后端二面复盘",
+    "company": "字节跳动",
+    "position": "后端开发",
+    "interviewRound": "二面",
+    "interviewDate": "2026-07-14"
+  }
+  ```
+- **字段约束**：`title` 必填 1-128 字；其他字符串分别不超过 128/64 字；`interviewDate` 可空。
+- **成功响应 data**：复盘 DTO 基础字段，`status=draft`，questions/report 为空。
+- **错误码**：`40001` / `40100` / `40300` / `50000`。
+- **关联表**：`interview_review`。
+
+### POST /api/private/learning/interview-reviews/:id/materials/parse
+
+- **作用**：上传并解析问答文档、可选简历和可选 JD；解析成功后保存结构化草稿并删除原文件。
+- **鉴权**：Bearer Token + owner role。
+- **Content-Type**：`multipart/form-data`（Stage 13 对全局 JSON 约定的唯一例外）。
+- **请求字段**：
+  | 字段 | 类型 | 必填 | 说明 |
+  | --- | --- | --- | --- |
+  | qaDocument | file | 是 | `.docx/.md/.txt`，最大 10 MB |
+  | resumeDocument | file | 否 | `.docx/.md/.txt`，最大 10 MB |
+  | jdText | string | 否 | 最大 50,000 字，仅用于生成 `jdSummary`，原文不落库 |
+- **成功响应 data**：
+  ```json
+  {
+    "id": 41,
+    "status": "ready",
+    "jdSummary": "负责高并发服务与消息系统建设",
+    "resumeSummary": { "skills": ["Go", "MySQL"], "experiences": [], "projects": [] },
+    "questions": [
+      { "id": 501, "sortOrder": 1, "question": "如何处理消息重复消费？", "answer": "通过业务唯一键做幂等。" }
+    ]
+  }
+  ```
+- **状态语义**：进入时改为 `parsing`；成功为 `ready`；失败为 `failed` + `failureStage=parse`。无论成功、失败或超时，临时文件都必须删除。
+- **错误码**：`40001`（格式、大小、MIME/签名、空文档、无有效问答）；`40100` / `40300` / `40400` / `50000`。
+- **备注**：解析失败无法调用 retry 恢复，用户必须重新调用本接口上传文件。
+
+### PUT /api/private/learning/interview-reviews/:id/draft
+
+- **作用**：保存用户校正后的 metadata、问答、JD 摘要和简历摘要。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：JSON Body
+  ```json
+  {
+    "title": "字节跳动后端二面复盘",
+    "company": "字节跳动",
+    "position": "后端开发",
+    "interviewRound": "二面",
+    "interviewDate": "2026-07-14",
+    "jdSummary": "负责高并发服务与消息系统建设",
+    "resumeSummary": { "skills": ["Go", "MySQL"], "experiences": [], "projects": [] },
+    "questions": [
+      { "id": 501, "sortOrder": 1, "question": "如何处理消息重复消费？", "answer": "通过业务唯一键做幂等。" }
+    ]
+  }
+  ```
+- **约束**：至少一组非空 question + answer；仅允许 `draft/ready/failed(parse)` 保存；保存成功统一变为 `ready` 并清空 parse failure。
+- **成功响应 data**：复盘 DTO（report/analysis 仍为空）。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+- **关联表**：`interview_review`、`interview_review_question`。
+
+### POST /api/private/learning/interview-reviews/:id/analyze
+
+- **作用**：异步开始结构化复盘分析。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：无。
+- **成功响应**：HTTP 202，data：
+  ```json
+  { "id": 41, "status": "analyzing" }
+  ```
+- **前置条件**：当前状态必须为 `ready`；至少一组有效问答。
+- **幂等**：状态已经是 `analyzing` 时返回当前状态，不重复创建任务；`completed` 返回 `40001`，第一版不支持 regenerate。
+- **处理要求**：分析自动检索私有 Notion 索引，校验 citation allowlist，持久化 report/questions/citations，并创建 pending weakness/plan_update 建议。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+
+### GET /api/private/learning/interview-reviews/:id
+
+- **作用**：获取复盘草稿、分析状态、完整报告、逐题引用和来源建议。
+- **鉴权**：Bearer Token + owner role。
+- **成功响应 data**：通用复盘 DTO。
+- **轮询**：前端在 `parsing/analyzing` 时可每 2 秒调用，页面失焦后停止；第一版不新增 SSE。
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：三张 review 表、`knowledge_suggestion`。
+
+### POST /api/private/learning/interview-reviews/:id/retry
+
+- **作用**：重试分析失败任务。
+- **鉴权**：Bearer Token + owner role。
+- **前置条件**：仅允许 `status=failed && failureStage=analysis`；解析失败必须重新上传。
+- **成功响应**：HTTP 202，data `{ "id": 41, "status": "analyzing" }`。
+- **幂等**：复用 analyze 状态锁；不得重复生成 report/citation/suggestion。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+
+### POST /api/private/learning/interview-reviews/:id/questions/:questionId/reference-answer
+
+- **作用**：按需生成并保存某题的完整参考答案。
+- **鉴权**：Bearer Token + owner role。
+- **请求参数**：无；第一版不支持 regenerate。
+- **前置条件**：review 必须 `completed`，question 必须属于当前 owner/review。
+- **成功响应 data**：
+  ```json
+  {
+    "questionId": 501,
+    "referenceAnswer": "可以按重复来源、幂等边界、补偿机制和验证方式回答……",
+    "generatedAt": "2026-07-14T16:10:00+08:00",
+    "citations": [
+      { "id": 910, "sourceType": "notion", "sourceTitle": "消息平台重构", "sourceUrl": "https://www.notion.so/example" }
+    ]
+  }
+  ```
+- **来源规则**：优先使用本次回答、简历摘要和真实 Notion 检索结果；无个人依据的通用部分标记 `ai_general`。
+- **幂等**：已有 referenceAnswer 时直接返回已存结果。
+- **错误码**：`40001` / `40100` / `40300` / `40400` / `50000`。
+
+### DELETE /api/private/learning/interview-reviews/:id
+
+- **作用**：软删除复盘、问题和引用，并过期来源于该复盘的 pending 建议。
+- **鉴权**：Bearer Token + owner role。
+- **成功响应 data**：`{ "id": 41 }`。
+- **事务语义**：pending 建议改为 `expired`；accepted/rejected 建议和已写入的知识上下文、计划、任务保留。
+- **错误码**：`40100` / `40300` / `40400` / `50000`。
+- **关联表**：三张 review 表、`knowledge_suggestion`。
+
+### Python Agent 内部契约
+
+> 仅 Go 后端可调用，不暴露给浏览器。请求必须带 `X-Internal-Service-Token`，生产环境仅允许容器内网访问。
+
+- `POST /internal/interview-reviews/parse`：multipart 接收问答、可选简历和 JD，返回 questions/jdSummary/resumeSummary。
+- `POST /internal/interview-reviews/analyze`：接收 review metadata、结构化问答和摘要；内部自动检索私有 Notion 索引，返回 report/questions/citations/suggestions JSON。
+- `POST /internal/interview-reviews/reference-answer`：接收单题与复盘上下文，返回 referenceAnswer/citations。
+- 所有结构化输出必须通过 Pydantic schema；模型 citation key 必须是内部传入 allowlist 的子集。
+
+### knowledge_suggestion Stage 13 字段扩展
+
+- `GET /api/private/learning/knowledge/suggestions` 新增可选 query `reviewId`，按 `source_interview_review_id` 过滤。
+- `POST /api/private/learning/knowledge/suggestions` 新增可选 body `sourceInterviewReviewId`。
+- DTO 新增 `sourceInterviewReviewId: number | null`。
+- 传入 `sourceInterviewReviewId` 时，Go 必须校验 review 归属当前 owner 且未软删除。
+- dedupe 计算增加来源 review 维度：`owner_id + source_interview_review_id + goal_id + suggestion_type + payload`。
+- accept/reject body 与 Stage 12 保持不变。
+
 ## 变更记录
 
 | 日期 | 变更 | 触发原因 |
@@ -1698,3 +1976,4 @@
 | 2026-07-05 | 补充 `context_update/profile_update` 契约：用户确认后仅允许 patch `learning_profile` 白名单字段，不支持任意长期记忆或任意字段写入 | Stage 12 Day 11 画像更新建议边界冻结 |
 | 2026-07-07 | 补充建议语义分流契约：新增 `goal_update` / `plan_update`，确认后分别写 `learning_goal` 与 `learning_plan` / `learning_task`，禁止将短期计划塞进 `learningPreference` | Stage 12 语义分流设计补充 |
 | 2026-07-10 | 冻结 Stage 12 Day 10 图谱同步与完整性检查接口：新增 `integrity` / `sync`，并明确 `plan_update.accept` 后自动同步当前目标图谱和 `next-path` 时间线排序规则 | 用户已补充薄弱点和资料，但当前目标子图仍缺少 `has_weakness` / `recommended_resource`，需要补齐业务真源到图谱上下文层的生命周期 |
+| 2026-07-14 | 冻结 Stage 13 面试复盘列表、草稿、材料解析、异步分析、分析重试、按需参考答案、删除和建议来源扩展接口 | 支撑文档复盘、Notion 页面级证据和待确认学习行动闭环 |

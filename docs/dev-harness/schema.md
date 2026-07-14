@@ -632,6 +632,150 @@
   - `reject` 动作只标记 `rejected` 和 `resolved_at`，不删除记录，避免同一建议反复出现。
   - `dedupe_key` 由服务端根据 `owner_id + goal_id + suggestion_type + payload` 规范化后计算，客户端传入值仅作参考或忽略。
 
+## 已冻结表（Stage 13 / FB-10）
+
+> 状态：✅ 已冻结于 2026-07-14。
+> 设计源：`docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`。
+
+### interview_review
+
+- **用途**：保存一次私有面试复盘的元数据、状态、材料摘要和整体报告；原始上传文件与简历全文不落库。
+- **DDL**：
+  ```sql
+  CREATE TABLE interview_review (
+    id                    BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id              BIGINT UNSIGNED NOT NULL              COMMENT '所属用户，FK sys_user.id',
+    title                 VARCHAR(128)    NOT NULL              COMMENT '复盘标题',
+    company               VARCHAR(128)    NOT NULL DEFAULT ''   COMMENT '面试公司',
+    position              VARCHAR(128)    NOT NULL DEFAULT ''   COMMENT '面试岗位',
+    interview_round       VARCHAR(64)     NOT NULL DEFAULT ''   COMMENT '轮次，如一面/二面/HR面',
+    interview_date        DATE            NULL                  COMMENT '面试日期',
+    status                VARCHAR(32)     NOT NULL DEFAULT 'draft' COMMENT 'draft/parsing/ready/analyzing/completed/failed',
+    failure_stage         VARCHAR(32)     NULL                  COMMENT 'parse/analysis',
+    failure_message       VARCHAR(512)    NULL                  COMMENT '脱敏后的失败说明',
+    jd_summary            TEXT            NULL                  COMMENT 'JD 摘要，不保存原始 JD 全文',
+    resume_summary        JSON            NULL                  COMMENT '用户确认的结构化简历摘要',
+    report_payload        JSON            NULL                  COMMENT '通过 JSON Schema 校验的整体报告',
+    knowledge_status      VARCHAR(32)     NOT NULL DEFAULT 'not_used' COMMENT 'not_used/fresh/cached/unavailable',
+    knowledge_snapshot_at DATETIME(3)     NULL                  COMMENT '本次分析使用的私有 Notion 索引时间',
+    analysis_version      VARCHAR(64)     NOT NULL DEFAULT ''   COMMENT '分析 prompt/schema 版本',
+    created_at            DATETIME(3)     NOT NULL,
+    updated_at            DATETIME(3)     NOT NULL,
+    deleted_at            DATETIME(3)     NULL,
+    KEY idx_owner_date (owner_id, interview_date, id),
+    KEY idx_owner_status_updated (owner_id, status, updated_at),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='私有面试复盘';
+  ```
+- **状态约束**：正常流转为 `draft -> parsing -> ready -> analyzing -> completed`；解析或分析失败进入 `failed`，并用 `failure_stage` 区分。解析失败必须重新上传，分析失败可直接 retry。
+- **报告 schema**：`report_payload` 至少包含 `overallSummary`、`strengths[]`、`risks[]`、`actionSuggestionIds[]`；不包含数值评分。
+- **关联接口**：Stage 13 全部 `/api/private/learning/interview-reviews*` 接口。
+
+### interview_review_question
+
+- **用途**：保存用户校正后的逐题问答、逐题分析和按需参考答案。
+- **DDL**：
+  ```sql
+  CREATE TABLE interview_review_question (
+    id                            BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id                      BIGINT UNSIGNED NOT NULL,
+    review_id                     BIGINT UNSIGNED NOT NULL,
+    sort_order                    INT             NOT NULL DEFAULT 0,
+    question                      TEXT            NOT NULL,
+    answer                        LONGTEXT        NOT NULL,
+    analysis_payload              JSON            NULL              COMMENT '逐题结构化分析',
+    reference_answer              LONGTEXT        NULL              COMMENT '按需生成的参考答案',
+    reference_answer_generated_at DATETIME(3)     NULL,
+    created_at                    DATETIME(3)     NOT NULL,
+    updated_at                    DATETIME(3)     NOT NULL,
+    deleted_at                    DATETIME(3)     NULL,
+    KEY idx_review_sort (review_id, sort_order, id),
+    KEY idx_owner_review (owner_id, review_id),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘逐题问答';
+  ```
+- **逐题 schema**：`analysis_payload` 固定包含 `summary`、`findings[]`、`improvementFramework[]`、`keyPoints[]`、`evidenceCitationIds[]`、`personalEvidenceStatus`；`personalEvidenceStatus` 只允许 `supported/conflict/missing`。
+- **归属约束**：所有查询和写入必须同时校验 `owner_id` 与 `review_id`；不依赖前端传入 owner。
+
+### interview_review_citation
+
+- **用途**：保存报告与本次回答、简历摘要、Notion 页面或 AI 通用建议之间的来源关联。
+- **DDL**：
+  ```sql
+  CREATE TABLE interview_review_citation (
+    id                    BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id              BIGINT UNSIGNED NOT NULL,
+    review_id             BIGINT UNSIGNED NOT NULL,
+    question_id           BIGINT UNSIGNED NULL,
+    scope_key             VARCHAR(128)    NOT NULL              COMMENT 'overall/question:<id>:analysis/question:<id>:reference',
+    source_type           VARCHAR(32)     NOT NULL              COMMENT 'answer/resume/notion/ai_general',
+    source_key            VARCHAR(128)    NOT NULL              COMMENT '本次分析 allowlist 中的稳定来源 key',
+    source_title          VARCHAR(255)    NOT NULL DEFAULT '',
+    source_url            VARCHAR(1024)   NULL                  COMMENT 'Notion 页面 URL，其他来源可空',
+    notion_page_id        VARCHAR(64)     NULL,
+    source_last_edited_at DATETIME(3)     NULL,
+    content_hash          CHAR(64)        NULL,
+    retrieved_at          DATETIME(3)     NOT NULL,
+    created_at            DATETIME(3)     NOT NULL,
+    updated_at            DATETIME(3)     NOT NULL,
+    deleted_at            DATETIME(3)     NULL,
+    UNIQUE KEY uk_review_scope_source (review_id, scope_key, source_key),
+    KEY idx_owner_review (owner_id, review_id),
+    KEY idx_question (question_id),
+    KEY idx_notion_page (owner_id, notion_page_id),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘来源引用';
+  ```
+- **引用约束**：`source_type=notion` 时 `notion_page_id/source_title/source_url` 必填；模型返回的 `source_key` 必须存在于服务端本轮 allowlist。
+- **引用粒度**：第一版只展示页面标题与 URL，不保存或展示 block 级定位。
+
+### knowledge_suggestion Stage 13 来源扩展
+
+- **用途**：让复盘生成的 `weakness` / `plan_update` 建议可回溯到来源报告。
+- **迁移 DDL**：
+  ```sql
+  ALTER TABLE knowledge_suggestion
+    ADD COLUMN source_interview_review_id BIGINT UNSIGNED NULL
+      COMMENT '来源 interview_review.id，可空' AFTER source_message_id,
+    ADD KEY idx_owner_review_status (owner_id, source_interview_review_id, status);
+  ```
+- **删除语义**：软删除复盘时，同一事务把该复盘来源的 pending 建议改为 `expired`；accepted/rejected 建议和已经写入的正式学习数据保留。
+
+## 已冻结派生索引（Stage 13 / Supabase）
+
+### private_notion_knowledge_vectors
+
+- **用途**：保存 Notion 专用项目/实习/经历数据库的私有语义检索分块。该表是可从 Notion 重建的派生缓存，不是业务真源。
+- **PostgreSQL / pgvector DDL**：
+  ```sql
+  CREATE TABLE private_notion_knowledge_vectors (
+    id                  TEXT PRIMARY KEY,
+    owner_id            BIGINT NOT NULL,
+    notion_database_id  TEXT NOT NULL,
+    notion_page_id      TEXT NOT NULL,
+    page_title          TEXT NOT NULL,
+    page_url            TEXT NOT NULL,
+    last_edited_time    TIMESTAMPTZ NOT NULL,
+    content_hash        TEXT NOT NULL,
+    chunk_index         INTEGER NOT NULL,
+    content             TEXT NOT NULL,
+    embedding           vector(1536),
+    indexed_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (owner_id, notion_page_id, chunk_index)
+  );
+
+  CREATE INDEX idx_private_notion_owner_page
+    ON private_notion_knowledge_vectors(owner_id, notion_page_id);
+  CREATE INDEX idx_private_notion_embedding
+    ON private_notion_knowledge_vectors
+    USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+
+  REVOKE ALL ON private_notion_knowledge_vectors FROM anon, authenticated;
+  ```
+- **RPC 约束**：新增 `match_private_notion_knowledge(owner_id, query_embedding, match_threshold, match_count)`；函数必须在 SQL 内过滤 `owner_id`，不得复用公开 `match_knowledge`。
+- **幂等键**：`id = interview-notion:<owner_id>:<notion_page_id>:<chunk_index>`；页面 `last_edited_time` 或 `content_hash` 变化时替换该页全部 chunk。
+- **环境变量**：新增 `NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`；复用服务端 `NOTION_TOKEN`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY` 和 embedding 配置。
+
 ## 变更记录
 
 | 日期 | 变更 | 触发原因 |
@@ -643,3 +787,4 @@
 | 2026-07-05 | 补充 `context_update/profile_update` payload 约定：确认后只 patch `learning_profile` 已冻结字段，不引入新表或新字段 | Stage 12 Day 11 画像更新建议契约补充 |
 | 2026-07-07 | 补充建议语义分流：新增 `goal_update` / `plan_update` 建议类型，明确计划 > 目标 > 画像的分类优先级和写入边界 | Stage 12 语义分流设计补充 |
 | 2026-07-10 | 补充 Day 10 图谱同步 metadata 约定：不新增表，使用 `source/sourceId/goalId/planId/taskId/syncSource` 记录系统同步来源，并冻结任务资料节点 slug 与 `recommended_resource` 边来源字段 | 支撑 `integrity` / `sync` 幂等修复当前目标图谱缺口 |
+| 2026-07-14 | 冻结 Stage 13 面试复盘三张 MySQL 表、`knowledge_suggestion` 来源扩展和 Supabase 私有 Notion 向量索引 | 支撑文档复盘、页面级来源追溯和待确认学习行动闭环 |
