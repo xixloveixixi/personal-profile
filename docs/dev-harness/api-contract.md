@@ -794,16 +794,45 @@
   | message | string | 是 | 用户消息 |
 - **成功响应**：SSE 流
   ```
-  data: {"type": "token", "content": "好"}
-  data: {"type": "token", "content": "的"}
-  data: {"type": "tool_call", "name": "get_learning_profile", "args": {}, "id": "call_xxx"}
-  data: {"type": "tool_result", "name": "get_learning_profile", "result": {...}}
-  data: {"type": "token", "content": "根据你的画像..."}
-  data: {"type": "done", "conversation_id": 123, "tokens_used": 150}
+  id: run_xxx:1
+  event: run_started
+  data: {"type":"run_started","run_id":"run_xxx","conversation_id":123,"user_message_id":456,"seq":1}
+  id: run_xxx:2
+  event: token
+  data: {"type":"token","run_id":"run_xxx","seq":2,"content":"好"}
+  id: run_xxx:3
+  event: token
+  data: {"type":"token","run_id":"run_xxx","seq":3,"content":"的"}
+  id: run_xxx:4
+  event: tool_call
+  data: {"type":"tool_call","run_id":"run_xxx","seq":4,"name":"get_learning_profile","args":{},"id":"call_xxx"}
+  id: run_xxx:5
+  event: tool_result
+  data: {"type":"tool_result","run_id":"run_xxx","seq":5,"name":"get_learning_profile","result":{...}}
+  id: run_xxx:6
+  event: token
+  data: {"type":"token","run_id":"run_xxx","seq":6,"content":"根据你的画像..."}
+  id: run_xxx:7
+  event: done
+  data: {"type":"done","run_id":"run_xxx","conversation_id":123,"tokens_used":150,"seq":7}
   ```
 - **错误码**：`40100` 未登录；`40300` 权限不足；`50000` LLM 调用失败。
 - **关联表**：`agent_conversation`、`agent_message`。
-- **备注**：流式响应，前端需处理 SSE；Tool 调用过程对用户可见。
+- **备注**：流式响应，前端需处理 SSE；Tool 调用过程对用户可见；SSE `id` 由 `run_id:seq` 组成，便于断线后按 `Last-Event-ID` 或 `after_seq` 补流。
+
+#### GET /chat/runs/{run_id}/events
+
+- **作用**：补发或续接某次 Agent run 的事件流。
+- **鉴权**：Bearer Token（owner role）。
+- **请求参数**：
+  | 字段 | 类型 | 必填 | 说明 |
+  |------|------|------|------|
+  | run_id | string | 是 | run 标识 |
+  | after_seq | int | 否 | 仅返回 `seq > after_seq` 的事件 |
+- **成功响应**：SSE 流，格式与 `POST /chat` 一致。
+- **错误码**：`40100` 未登录；`40400` run 不存在或不属于当前 owner；`50000` 补流失败。
+- **关联表**：`agent_conversation`、`agent_message`、`agent_stream_event`。
+- **备注**：支持 `Last-Event-ID: run_xxx:12`；当 run 仍在执行时继续推送实时事件，run 已结束则只回放历史事件。
 
 #### POST /generate/plan
 

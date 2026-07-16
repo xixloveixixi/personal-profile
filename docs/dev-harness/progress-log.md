@@ -2731,3 +2731,201 @@
 ### Gate 状态
 - [x] AI Coach 计划生成会读取目标相关子图，并在计划中体现依据。
 - [x] AI Coach 聊天能基于图谱回答目标差距、薄弱点、项目证明和下一步学习建议。
+
+## 2026-07-14（Stage 12 AI 计划确认卡片兜底泛化）
+
+### 今日目标
+- 修复 AI 已经回复结构化计划但聊天页没有出现待确认卡片的问题，并避免做成单一文本特判。
+
+### 今日完成
+- 修改 `agent-service/app/api/chat.py`：
+  - `allow_write_tools` 增加“制定/生成/写计划、总体计划、本周计划、周计划、月计划”等计划请求语义。
+  - 待确认建议兜底从只解析用户输入，升级为解析“最近历史 + 用户输入 + AI 最终回复”组成的候选文本。
+  - 支持更多通用日期范围：`2026年7月14日 → 12月31日`、`7/14-7/19`、中文 `7月14日 - 7月19日`。
+  - 增加行级任务解析，支持表格行、`W1/W2/W3`、`Phase 1`、周一到周日任务。
+  - 继续只创建 `pending` 的 `goal_update` / `plan_update` 建议，不直接写正式目标、计划或画像。
+- 修改 `app/admin/learning/chat/page.tsx`：
+  - 对 `propose_context_suggestion` / `fallback_context_suggestions` 工具结果中的真实错误做用户可见 warning。
+  - 对“相同建议已存在”保持静默，避免已有 pending 卡片时误报失败。
+
+### 当前阻塞
+- 未启动完整 Go 后端、MySQL、agent-service 和浏览器做真实点击验收；本轮完成函数级兜底验证、Python 语法验证和 Next.js 构建验证。
+
+### 关键决策
+- 不做“这段秋招计划文本”的特判，而是用结构化信号判断：计划请求 / AI 回复计划结构 / 日期范围 / 周次或任务列表 / 目标信号。
+- 用户只问普通学习问题（如“Go 并发怎么学？”）仍不生成卡片。
+- 如果 AI 已成功创建某类建议，兜底仍按 suggestion type 去重，不重复创建同类型卡片。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache .venv/bin/python -m py_compile app/api/chat.py app/agents/learning_coach.py app/tools/learning.py` 通过。
+- 函数级样例通过：
+  - 用户只说“可以的，写一个总体的计划，再写一个本周的计划”，AI 回复里包含 `总体计划（2026年7月14日 → 12月31日）`、总目标和 W1-W3 任务 -> 生成 `goal_update` + `plan_update`，计划日期为 `2026-07-14` 到 `2026-12-31`。
+  - “可以，保存这个计划” + AI 回复 W1/W2 + 每天 2h -> 生成 `plan_update`。
+  - “帮我写个本周计划，后面我要跟踪” + AI 回复周一/周二/周三任务 -> 生成 `plan_update`。
+  - “Go 并发怎么学？” + 普通建议回复 -> 不生成建议。
+- `npm run type-check` 通过。
+- `npm run build -- --no-lint` 通过；仅保留既有 `metadata.themeColor` 迁移警告。
+
+### Gate 状态
+- [x] AI 回复生成结构化计划后，即使模型没有成功调用工具，也能由服务端兜底创建 pending 建议。
+- [x] 兜底仍只创建待确认卡片，不绕过用户确认写正式目标 / 计划。
+- [x] 普通学习问答负例不生成待确认卡片。
+
+## 2026-07-14（Stage 13 面试复盘与 Notion 证据库设计冻结）
+
+### 今日目标
+- 参考 TechSpar 设计 personal-profile 的独立面试复盘模块，并先冻结产品、数据、接口和来源边界。
+
+### 今日完成
+- 调研 `/Users/jiangyixi/Documents/review/TechSpar` 的录音复盘、逐题报告、历史记录、画像回写和来源闭环。
+- 用户逐项确认 Stage 13 设计：
+  - 输入为 `.docx` / `.md` / `.txt` 问答文档，可选本次简历和 JD。
+  - 自动识别问答后必须允许用户校正。
+  - 不做数值评分，逐题输出证据、问题、改进框架、关键点和按需参考答案。
+  - 报告生成 weakness 与 plan_update pending 建议，用户确认后才写正式数据。
+  - Notion 专用数据库是长期个人证据库，不是每次复盘的上传或同步材料。
+  - Notion 引用采用页面级标题 + URL；冲突标记待确认；无个人依据时禁止编造。
+  - 私有 Notion 向量索引与公开 `knowledge_vectors` 物理隔离。
+  - 报告采用桌面双栏、移动端上下排列。
+- 新增独立设计文档 `docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`。
+- 同步总 SDD、Stage 13 stage plan、API 契约、MySQL/Supabase schema 契约和 machine-readable state。
+
+### 当前阻塞
+- Stage 13 Gate C 尚未由用户亲自确认，按 Harness 规则不得开始编码。
+
+### 关键决策
+- 原始上传文件、简历全文和 JD 全文不落库；只保留结构化问答、摘要、报告和引用。
+- 解析失败必须重新上传；分析失败可以基于结构化草稿 retry。
+- 模型 citation key 必须来自服务端 allowlist；无效引用不能直接展示。
+- Notion/embedding 不可用时只能使用最近私有索引或降级为本次材料 + AI 通用建议，不能查询公开索引兜底。
+
+### 验收结果
+- 产品流程、数据流、数据模型、接口、报告布局、安全降级和 Gate E 清单均已由用户逐段确认。
+- 可视化伴侣确认数据流和报告布局 A。
+- 尚未编码，因此本轮不执行 curl、Go/Python 测试或浏览器业务验收。
+
+### Gate 状态
+- [x] Stage 13 Gate A 已由用户确认。
+- [x] Stage 13 Gate B 已由用户确认并冻结到 schema/API/SDD。
+- [ ] Stage 13 Gate C 等待用户亲自确认。
+- [x] Stage 13 Gate D 影响范围、依赖方向和验收方式已确认。
+- [ ] Stage 13 Gate E 尚未开始。
+
+## 2026-07-14（Stage 12 AI Coach 事件级流式与三层记忆）
+
+### 今日目标
+- 补强 AI Coach 对话链路：把伪流式切片改为 LangGraph 事件级 SSE，并引入“摘要 + 最近消息 + 业务工具上下文”的三层记忆。
+
+### 今日完成
+- 使用 subagent 并行只读检查 LangGraph streaming 风险；主线程完成代码集成。
+- 修改 `agent-service/app/agents/learning_coach.py`：
+  - Agent 节点改为 async。
+  - 通过 `llm.astream(..., config=config)` 调用模型，并聚合 chunk 为最终 AIMessage，确保外层 `agent.astream_events` 能收到 `on_chat_model_stream`。
+- 修改 `agent-service/app/api/chat.py`：
+  - `/api/chat` 从 `agent.invoke()` + 最终文本切片，改为 `agent.astream_events(..., version="v2")` 实时转发 `token` / `tool_call` / `tool_result`。
+  - 用 `agent.aget_state(config)` 读取最终 messages，再持久化 tool/assistant 消息并执行 fallback suggestions 去重。
+  - 新增 `agent_conversation.metadata.summary` 会话摘要更新，超过最近 20 条后压缩更早可见历史。
+  - Agent 输入改为摘要 SystemMessage + 最近 user/assistant 消息 + 当前用户消息；业务上下文继续通过 `get_coach_context` 等工具读取。
+  - DB session 生命周期移入 SSE generator，避免 `StreamingResponse` 返回后外层 `finally` 提前关闭 session。
+  - fallback 候选文本只在“这个/刚才/上面计划”等指代场景带入历史，避免旧计划误触发本轮卡片。
+  - 从 `on_chat_model_end` usage metadata 累计 `tokens_used`，没有 usage 时保持 0。
+- 修改 `agent-service/app/tools/learning.py`：
+  - 请求 token 从模块级全局变量改为 `ContextVar`，并在 SSE generator 结束时清理，降低并发长连接串 token 风险。
+- 更新 `pitfalls.md`，新增 `StreamingResponse` 外层关闭 DB session 的流式接口踩坑。
+
+### 当前阻塞
+- 未启动完整 Go 后端、MySQL、agent-service 和浏览器做真实 SSE 端到端验收；本轮完成编译、导入、离线流式事件和函数级记忆验证。
+- Stage 13 Gate C 仍未确认，本闭环未推进 Stage 13 编码。
+
+### 关键决策
+- 不新增 `agent_memory` 表，摘要复用 `agent_conversation.metadata`。
+- 摘要只表达会话更早内容，不作为正式业务事实；正式画像/目标/计划仍走 pending 建议和用户确认。
+- SSE 协议保持前端兼容，不修改聊天 UI。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache .venv/bin/python -m py_compile app/api/chat.py app/agents/learning_coach.py app/tools/learning.py` 通过。
+- Agent service 导入验证通过：`from app.main import app`、`get_agent()` 返回 `CompiledStateGraph`。
+- Python 3.9 注解兼容检查通过：本轮改动文件不再包含 `str | None` / `dict | list` 等 PEP 604 注解。
+- 离线最小 LangGraph + `FakeListChatModel` 验证通过：`astream_events` 收到逐 token `on_chat_model_stream`，`aget_state` 拿到最终 messages。
+- 内存 SQLite 函数级记忆验证通过：25 条历史会压缩前 5 条到 summary，保留最近 20 条，并构造 summary + history + current message 的 Agent 输入。
+
+### Gate 状态
+- [x] `/api/chat` 改为 LangGraph 事件级 SSE，token 不再来自最终文本切片。
+- [x] 工具调用和工具结果继续按现有 SSE 协议输出。
+- [x] 会话摘要写入 `agent_conversation.metadata.summary`，不新增表。
+- [x] Agent 输入包含会话摘要、最近消息和可由工具读取的业务上下文。
+- [x] pending 建议 fallback 仍保留并基于最终 messages 去重。
+
+## 2026-07-15（AI Coach 可恢复 SSE 事件流）
+
+### 今日目标
+- 围绕“可恢复 SSE 事件流”单点深挖，让 AI Coach 的一次 Agent run 具备事件日志、断线补发和刷新续接能力。
+
+### 今日完成
+- 新增设计文档 `docs/superpowers/specs/2026-07-15-agent-resumable-sse-design.md`，明确本闭环只做单进程内 run 续接，不引入 Redis/消息队列/多实例广播。
+- 冻结 `agent_stream_event` 表契约和 `GET /api/chat/runs/{run_id}/events` 补流接口契约。
+- 新增 `backend/migrations/0006_agent_stream_event.sql`。
+- `agent-service/app/db/models.py` 新增 `AgentStreamEvent` SQLAlchemy 模型。
+- `agent-service/app/api/chat.py`：
+  - 为每轮用户消息生成 `run_id`。
+  - 将 SSE 事件标准化为 `id: run_id:seq` + `event` + `data`。
+  - 新增内存 active run 管理和订阅队列。
+  - 将 Agent 执行移动到后台 task，客户端断开只移除订阅者，不直接取消 run。
+  - 每个事件先写入 `agent_stream_event`，再推给在线连接。
+  - 新增 `GET /api/chat/runs/{run_id}/events`，按 `after_seq` 或 `Last-Event-ID` 补发并续接实时事件。
+- `app/admin/learning/chat/page.tsx`：
+  - 抽出通用 SSE 解析器。
+  - 收到 `run_started` 后将 `{ runId, conversationId, lastSeq }` 存入 `localStorage`。
+  - 网络中断时优先按当前 `lastSeq` 调补流接口。
+  - 页面刷新后读取 pending run，加载历史会话并从 `after_seq=0` 重建未落库的 assistant 临时输出。
+  - 收到 `done` 后清理 pending run，并刷新会话列表和待确认建议。
+
+### 当前阻塞
+- 仍未做浏览器里的真实刷新/断线续接验收；不过本机 MySQL 已可通过 PyMySQL 连通，并完成了事件表迁移和真库回放验证。
+
+### 关键决策
+- 第一版只保证单进程内断线续接；服务重启后只回放已落库事件，如果没有终止事件且内存中没有 active run，则返回不可继续的 `error` 事件。
+- 前端继续使用 `fetch` 读 SSE，不切换原生 `EventSource`，以保留 Bearer Token 和 JSON 请求体。
+- 刷新恢复时从 `after_seq=0` 回放，避免 UI 只保存了 `lastSeq` 但没有保存已渲染 token 内容导致的断层。
+
+### 验收结果
+- `PYTHONPYCACHEPREFIX=/private/tmp/personal-profile-pycache .venv/bin/python -m py_compile app/api/chat.py app/db/models.py app/agents/learning_coach.py app/tools/learning.py` 通过。
+- `npm run lint -- --file app/admin/learning/chat/page.tsx` 通过。
+- `npm run type-check` 通过。
+- 内存 SQLite 事件日志测试通过：手动发布 `run_started/token/done` 后，`after_seq=1` 只回放 `token` 和 `done`，且输出标准 SSE `id/event/data`。
+- 真库 MySQL 验证通过：`agent_stream_event` 已迁移，PyMySQL 可连接本机 `personal_profile`，并能在 MySQL 上发布 `run_started/token/done` 后按 `after_seq` 回放事件。
+- 临时启动当前代码的 agent-service：`GET http://127.0.0.1:8002/health` 返回 `{"status":"ok","service":"agent-service"}`，随后已停止临时进程。
+
+### Gate 状态
+- [x] SSE 事件具备 `run_id`、`seq` 和标准 SSE `id`。
+- [x] 事件日志表和补流接口契约已冻结。
+- [x] Agent run 与客户端连接解耦，断线后后台 task 可继续执行。
+- [x] 前端具备 pending run 本地记录和刷新后续接入口。
+- [ ] 真实 MySQL + 浏览器刷新续接验收待服务启动后完成。
+
+## 2026-07-16（AI Coach 可恢复 SSE 补流压测）
+
+### 今日目标
+- 为可恢复 SSE 事件流补充可复现的本机压测数据，作为简历和后续验收的事实依据。
+
+### 今日完成
+- 临时启动 Go 后端 `:8080` 和 agent-service `:8002`，通过真实 `POST /api/auth/login` 获取 owner token。
+- 在 MySQL 中临时写入 synthetic completed run：`run_started` + 300 个 `token` + `done`，共 302 条 `agent_stream_event`。
+- 通过真实 `GET /api/chat/runs/{run_id}/events` 路由压测补流，不绕过 FastAPI / 鉴权 / MySQL 查询 / SSE 序列化路径。
+- 压测结束后删除临时 `agent_conversation` / `agent_message` / `agent_stream_event` 数据，复查 `benchmark_conversations=0`、`benchmark_stream_events=0`。
+- 临时 Go 后端和 agent-service 已停止。
+
+### 压测结果
+- 全量回放：`after_seq=0`，50 请求，并发 10，每次返回 302 条事件；成功 50/50，0 失败，吞吐 62.25 req/s，total p50 122.63ms，p95 407.83ms，p99 468.77ms。
+- 中点续接：`after_seq=150`，50 请求，并发 10，每次返回 152 条事件；成功 50/50，0 失败，吞吐 145.59 req/s，total p50 63.15ms，p95 86.90ms，p99 87.68ms。
+- 压力续接：`after_seq=150`，100 请求，并发 20，每次返回 152 条事件；成功 100/100，0 失败，吞吐 141.30 req/s，total p50 121.07ms，p95 323.59ms，p99 505.86ms。
+
+### 当前阻塞
+- 本轮压测只覆盖已完成 run 的事件补发路径；仍未覆盖浏览器刷新期间 active run 继续执行的真实交互验收。
+
+### 关键决策
+- 简历表述只写“压测验证 100 请求 / 并发 20 / 0 失败 / p95 约 324ms”，不写“性能提升 X%”，因为没有旧链路的同口径基线。
+
+### Gate 状态
+- [x] 可恢复 SSE 补流接口具备本机压力测试数据。
+- [x] 临时 benchmark 数据已清理。

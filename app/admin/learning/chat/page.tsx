@@ -47,6 +47,7 @@ import { readAdminAuthCookie, useAuthStore } from '@/lib/stores/auth'
 const { Sider, Content } = Layout
 const AGENT_BASE = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? 'http://localhost:8000'
 const HISTORY_PAGE_SIZE = 100
+const PENDING_RUN_STORAGE_KEY = 'ai-coach-pending-run-v1'
 
 const SUGGESTION_TYPE_LABELS: Record<KnowledgeSuggestionType, string> = {
   weakness: '卡点',
@@ -77,6 +78,25 @@ interface ChatMessage {
   errorMessage?: string
 }
 
+interface PendingChatRun {
+  runId: string
+  conversationId: number
+  lastSeq: number
+}
+
+interface ChatStreamEvent {
+  type?: string
+  run_id?: string
+  seq?: number
+  content?: string
+  conversation_id?: number
+  user_message_id?: number
+  id?: string
+  name?: string
+  result?: unknown
+  retryable?: boolean
+}
+
 const siderStyle: CSSProperties = {
   background: '#fafafa',
   padding: 16,
@@ -101,6 +121,107 @@ function formatConversationTime(value?: string) {
 
 function getAuthToken() {
   return useAuthStore.getState().token || readAdminAuthCookie() || ''
+}
+
+function readPendingChatRun(): PendingChatRun | null {
+  if (typeof window === 'undefined') return null
+
+  try {
+    const raw = window.localStorage.getItem(PENDING_RUN_STORAGE_KEY)
+    if (!raw) return null
+
+    const parsed = JSON.parse(raw) as Partial<PendingChatRun>
+    if (
+      typeof parsed.runId === 'string'
+      && parsed.runId
+      && typeof parsed.conversationId === 'number'
+      && Number.isFinite(parsed.conversationId)
+    ) {
+      return {
+        runId: parsed.runId,
+        conversationId: parsed.conversationId,
+        lastSeq: typeof parsed.lastSeq === 'number' && Number.isFinite(parsed.lastSeq) ? parsed.lastSeq : 0,
+      }
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
+
+function writePendingChatRun(run: PendingChatRun) {
+  if (typeof window === 'undefined') return
+  window.localStorage.setItem(PENDING_RUN_STORAGE_KEY, JSON.stringify(run))
+}
+
+function clearPendingChatRun() {
+  if (typeof window === 'undefined') return
+  window.localStorage.removeItem(PENDING_RUN_STORAGE_KEY)
+}
+
+async function readSseStream(
+  response: Response,
+  onData: (event: ChatStreamEvent) => void | Promise<void>,
+) {
+  if (!response.ok || !response.body) {
+    throw new Error(`HTTP ${response.status}`)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const consumeLine = async (line: string) => {
+    if (!line.startsWith('data:')) return
+
+    const payload = line.slice(5).trim()
+    if (!payload) return
+
+    const data = JSON.parse(payload) as ChatStreamEvent
+    await onData(data)
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+
+    for (const line of lines) {
+      await consumeLine(line)
+    }
+  }
+
+  if (buffer.trim()) {
+    await consumeLine(buffer.trim())
+  }
+}
+
+function extractSuggestionToolError(result: unknown): string | null {
+  const readError = (value: unknown): string | null => {
+    if (!value || typeof value !== 'object') return null
+
+    const maybeError = (value as { error?: unknown }).error
+    if (typeof maybeError === 'string' && maybeError.trim()) {
+      return maybeError.includes('相同建议已存在') ? null : maybeError
+    }
+
+    const nested = (value as { result?: unknown }).result
+    return nested ? readError(nested) : null
+  }
+
+  if (Array.isArray(result)) {
+    for (const item of result) {
+      const error = readError(item)
+      if (error) return error
+    }
+    return null
+  }
+
+  return readError(result)
 }
 
 function normalizeHistoryMessages(messages: AgentHistoryMessage[]): ChatMessage[] {
@@ -229,6 +350,8 @@ export default function LearningChatPage() {
   const streamingRef = useRef(false)
   const pendingTokensRef = useRef('')
   const flushScheduledRef = useRef(false)
+  const pendingRunRef = useRef<PendingChatRun | null>(null)
+  const resumeOnMountStartedRef = useRef(false)
 
   useEffect(() => {
     if (!shouldScrollToBottomRef.current) {
@@ -301,18 +424,20 @@ export default function LearningChatPage() {
         })
 
         if (historyRequestIdRef.current !== requestId) {
-          return
+          return []
         }
 
         const nextMessages = normalizeHistoryMessages(response.messages ?? [])
         setMessages(nextMessages)
         setHistoryHasMore(Boolean(response.hasMore))
         setHistoryBeforeId(response.nextBeforeId ?? null)
+        return nextMessages
       } catch (error) {
         if (historyRequestIdRef.current !== requestId) {
-          return
+          return []
         }
         messageApi.error(error instanceof ApiError ? error.message : '加载历史消息失败')
+        return []
       } finally {
         if (historyRequestIdRef.current === requestId) {
           setLoadingHistory(false)
@@ -418,6 +543,11 @@ export default function LearningChatPage() {
           setHistoryHasMore(false)
           setHistoryBeforeId(null)
         }
+
+        if (pendingRunRef.current?.conversationId === targetConversationId) {
+          pendingRunRef.current = null
+          clearPendingChatRun()
+        }
       } catch (error) {
         messageApi.error(error instanceof ApiError ? error.message : '删除对话失败')
       }
@@ -489,6 +619,211 @@ export default function LearningChatPage() {
     messageApi.info('已回退上一条消息，可重新发送')
   }, [messageApi, messages, sending])
 
+  const rememberStreamProgress = useCallback((data: ChatStreamEvent) => {
+    if (typeof data.run_id !== 'string' || !data.run_id || typeof data.seq !== 'number') {
+      return
+    }
+
+    if (data.type === 'run_started' && typeof data.conversation_id === 'number') {
+      const nextRun = {
+        runId: data.run_id,
+        conversationId: data.conversation_id,
+        lastSeq: data.seq,
+      }
+      pendingRunRef.current = nextRun
+      writePendingChatRun(nextRun)
+      setConversationId(data.conversation_id)
+      return
+    }
+
+    const current = pendingRunRef.current
+    if (!current || current.runId !== data.run_id) {
+      return
+    }
+
+    const nextRun = {
+      ...current,
+      lastSeq: Math.max(current.lastSeq, data.seq),
+    }
+    pendingRunRef.current = nextRun
+    writePendingChatRun(nextRun)
+  }, [])
+
+  const consumeAgentStream = useCallback(async (response: Response) => {
+    let nextConversationId = conversationId
+    let completed = false
+
+    await readSseStream(response, async (data) => {
+      rememberStreamProgress(data)
+
+      if (data.type === 'run_started' && typeof data.conversation_id === 'number') {
+        nextConversationId = data.conversation_id
+        setConversationId(data.conversation_id)
+        return
+      }
+
+      if (data.type === 'token' && typeof data.content === 'string') {
+        appendAssistantToken(data.content)
+        return
+      }
+
+      if (data.type === 'tool_call' || data.type === 'tool_result') {
+        // Tool events remain hidden in the UI; they are consumed to keep the SSE stream healthy.
+        if (
+          data.type === 'tool_result'
+          && (data.name === 'propose_context_suggestion' || data.name === 'fallback_context_suggestions')
+        ) {
+          const toolError = extractSuggestionToolError(data.result)
+          if (toolError) {
+            messageApi.warning(`待确认卡片创建失败：${toolError}`)
+          }
+        }
+        return
+      }
+
+      if (data.type === 'done' && typeof data.conversation_id === 'number') {
+        completed = true
+        nextConversationId = data.conversation_id
+        pendingRunRef.current = null
+        clearPendingChatRun()
+        setConversationId(data.conversation_id)
+        updateLastAssistantMessage((last) => ({
+          ...last,
+          status: 'done',
+          errorMessage: undefined,
+        }))
+        return
+      }
+
+      if (data.type === 'error') {
+        pendingRunRef.current = null
+        clearPendingChatRun()
+        throw new Error(typeof data.content === 'string' ? data.content : 'Agent 运行失败')
+      }
+    })
+
+    if (!completed) {
+      throw new Error('对话流中断')
+    }
+
+    return { nextConversationId, completed }
+  }, [appendAssistantToken, conversationId, messageApi, rememberStreamProgress, updateLastAssistantMessage])
+
+  const resumePendingRun = useCallback(async (
+    run: PendingChatRun,
+    options: { afterSeq?: number; resetAssistant?: boolean } = {},
+  ) => {
+    const token = getAuthToken()
+    if (!token) {
+      throw new Error('未登录，请先登录后再使用 AI 教练')
+    }
+
+    if (options.resetAssistant) {
+      pendingTokensRef.current = ''
+      updateLastAssistantMessage((last) => ({
+        ...last,
+        content: '',
+        status: 'streaming',
+        errorMessage: undefined,
+      }))
+    }
+
+    const afterSeq = options.afterSeq ?? run.lastSeq
+    const response = await fetch(
+      `${AGENT_BASE}/api/chat/runs/${encodeURIComponent(run.runId)}/events?after_seq=${afterSeq}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Last-Event-ID': `${run.runId}:${afterSeq}`,
+        },
+      },
+    )
+
+    return consumeAgentStream(response)
+  }, [consumeAgentStream, updateLastAssistantMessage])
+
+  useEffect(() => {
+    if (resumeOnMountStartedRef.current) {
+      return
+    }
+
+    const pending = readPendingChatRun()
+    if (!pending) {
+      return
+    }
+
+    resumeOnMountStartedRef.current = true
+    pendingRunRef.current = pending
+    let cancelled = false
+
+    const run = async () => {
+      const token = getAuthToken()
+      if (!token) {
+        pendingRunRef.current = null
+        clearPendingChatRun()
+        return
+      }
+
+      setSending(true)
+      streamingRef.current = true
+      shouldScrollToBottomRef.current = true
+
+      try {
+        const loadedMessages = await loadConversationHistory(pending.conversationId)
+        if (cancelled) return
+
+        const lastLoadedMessage = loadedMessages[loadedMessages.length - 1]
+        if (lastLoadedMessage?.role === 'assistant') {
+          pendingRunRef.current = null
+          clearPendingChatRun()
+          return
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `resume-assistant-${pending.runId}`,
+            role: 'assistant',
+            content: '',
+            status: 'streaming',
+          },
+        ])
+
+        const result = await resumePendingRun(pending, { afterSeq: 0, resetAssistant: true })
+        if (result.completed) {
+          await loadConversationHistory(result.nextConversationId ?? pending.conversationId)
+        }
+        await loadConversations()
+        await loadSuggestions()
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : '恢复对话流失败'
+        updateLastAssistantMessage((last) => ({
+          ...last,
+          status: 'error',
+          errorMessage,
+        }))
+        messageApi.error(errorMessage)
+      } finally {
+        streamingRef.current = false
+        setSending(false)
+      }
+    }
+
+    void run()
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    loadConversationHistory,
+    loadConversations,
+    loadSuggestions,
+    messageApi,
+    resumePendingRun,
+    updateLastAssistantMessage,
+  ])
+
   const handleSend = useCallback(async () => {
     const text = input.trim()
     if (!text || sending) return
@@ -535,60 +870,8 @@ export default function LearningChatPage() {
         }),
       })
 
-      if (!response.ok || !response.body) {
-        throw new Error(`HTTP ${response.status}`)
-      }
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let nextConversationId = conversationId
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split(/\r?\n/)
-        buffer = lines.pop() ?? ''
-
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue
-
-          const payload = line.slice(5).trim()
-          if (!payload) continue
-
-          try {
-            const data = JSON.parse(payload) as {
-              type?: string
-              content?: string
-              conversation_id?: number
-              id?: string
-              name?: string
-            }
-
-            if (data.type === 'token' && typeof data.content === 'string') {
-              appendAssistantToken(data.content)
-            } else if (data.type === 'tool_call' || data.type === 'tool_result') {
-              // Tool events remain hidden in the UI; they are consumed to keep the SSE stream healthy.
-            } else if (data.type === 'done' && typeof data.conversation_id === 'number') {
-              nextConversationId = data.conversation_id
-              setConversationId(data.conversation_id)
-              updateLastAssistantMessage((last) => ({
-                ...last,
-                status: 'done',
-                errorMessage: undefined,
-              }))
-            } else if (data.type === 'error' && typeof data.content === 'string') {
-              throw new Error(data.content)
-            }
-          } catch (error) {
-            if (error instanceof Error) {
-              throw error
-            }
-          }
-        }
-      }
+      const result = await consumeAgentStream(response)
+      const nextConversationId = result.nextConversationId
 
       if (wasNewConversation && nextConversationId) {
         await loadConversations()
@@ -597,7 +880,24 @@ export default function LearningChatPage() {
       }
       await loadSuggestions()
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : '发送失败'
+      let finalError = error
+      const pendingRun = pendingRunRef.current
+      if (pendingRun) {
+        try {
+          await resumePendingRun(pendingRun, { afterSeq: pendingRun.lastSeq })
+          await loadConversations()
+          await loadSuggestions()
+          finalError = null
+        } catch (resumeError) {
+          finalError = resumeError
+        }
+      }
+
+      if (finalError === null) {
+        return
+      }
+
+      const errorMessage = finalError instanceof Error ? finalError.message : '发送失败'
       updateLastAssistantMessage((last) => ({
         ...last,
         status: 'error',
@@ -616,7 +916,17 @@ export default function LearningChatPage() {
       }
       setSending(false)
     }
-  }, [appendAssistantToken, conversationId, input, loadConversations, loadSuggestions, messageApi, sending, updateLastAssistantMessage])
+  }, [
+    consumeAgentStream,
+    conversationId,
+    input,
+    loadConversations,
+    loadSuggestions,
+    messageApi,
+    resumePendingRun,
+    sending,
+    updateLastAssistantMessage,
+  ])
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {

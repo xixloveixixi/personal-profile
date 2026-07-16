@@ -20,10 +20,13 @@ TechSpar 可借鉴的核心不是数值评分，而是“单次报告 -> 长期�
 - 支持上传 `.docx`、`.md`、`.txt` 问答文档，以及可选的同格式简历。
 - 自动拆分问题与回答，并在分析前允许增删、编辑和排序。
 - 结合公司、岗位、轮次、日期、可选 JD、简历摘要和 Notion 私有知识库生成复盘。
+- 检索链路允许引入 Redis 热缓存提升高频复盘查询速度，但缓存只保存可重建的检索中间结果，不作为事实真源。
 - 不做数值评分，使用原回答证据、问题判断、改进框架和关键知识点。
 - Notion 命中时显示页面标题和链接；未命中时允许生成明确标注的 AI 通用建议。
 - 生成可编辑、可确认或可忽略的薄弱点和改进计划草案。
 - 复用现有 `knowledge_suggestion` accept/reject 事务，确认后才写正式知识上下文、学习计划和任务。
+- 为每次分析生成 Agent Run trace，记录 prompt 版本、检索结果、工具调用、token、耗时和错误，支持按 `run_id` 回放排查一次回答为什么这样生成。
+- 建立固定的 `eval_cases` 回归评估集，覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后都要跑回归，并输出 pass rate、失败样例和回归报告。
 - 最小化保存敏感材料：不保留原始上传文件和简历全文。
 
 ### 2.2 非目标
@@ -91,8 +94,8 @@ Notion 与回答不一致时，报告展示双方依据并标记“待确认”�
 | --- | --- |
 | Next.js | 列表、新建向导、问答校正、报告详情、待确认卡片 |
 | Go API | JWT/owner 校验、状态机、MySQL 持久化、异步任务编排、建议确认事务 |
-| Python Agent | 文档解析、简历/JD 摘要、Notion 私有检索、结构化复盘、参考答案 |
-| MySQL | 复盘业务真源：主记录、问答、引用、建议来源关联 |
+| Python Agent | 文档解析、简历/JD 摘要、Notion 私有检索、结构化复盘、参考答案、run trace 事件 |
+| MySQL | 复盘业务真源：主记录、问答、引用、建议来源关联、run trace 摘要 |
 | Supabase | 可重建的 Notion 私有向量索引，与公开知识库物理隔离 |
 | Notion | 项目、实习和经历的长期内容真源 |
 
@@ -116,6 +119,21 @@ flowchart LR
 ```
 
 Notion 索引维护是后台实现细节，不出现在复盘上传流程。索引按 `notion_page_id + last_edited_time + content_hash` 增量刷新。Notion 暂不可用时使用最近缓存；没有任何缓存时降级为本次材料与 AI 通用建议，并在报告中记录 `knowledgeStatus=unavailable`。
+Redis 只缓存可重建的中间结果，例如 topK 检索结果、chunk 文本、citation pack 和页面摘要；缓存键需包含 `owner_id`、`query_hash` 和 `index_version`，Notion 页面或索引版本变化后自动失效。
+
+### 6.3 Agent Run 可观测
+
+每次 parse、analyze、retry 和 reference-answer 都生成独立 `run_id`。系统以 `run_id` 为主键串联异步状态、私有检索、LLM 调用、工具调用、token 用量、耗时、错误和最终输出，便于在报告异常、引用不准或建议生成异常时回放排查。
+
+Trace 至少记录：
+
+- `run_id`、`review_id`、可选 `question_id`、`owner_id`、`run_type`。
+- `prompt_version`、模型名称、开始/结束时间、总耗时、状态和错误阶段。
+- Notion 检索输入摘要、topK 命中、rerank 后结果、citation allowlist 和缓存命中状态。
+- 工具调用名称、入参摘要、结果摘要、耗时、重试次数和失败原因。
+- prompt / completion token 数、总 token 数和结构化输出校验结果。
+
+Trace 不记录原始简历全文、完整问答正文、Notion 正文、token 或服务密钥。对需要排查的内容只保存摘要、hash、source key、页面标题、URL 和 citation ID。
 
 ## 7. 数据模型
 
@@ -199,6 +217,7 @@ Python Agent 内部提供 parse、analyze、reference-answer 和私有 Notion �
 - `/admin/learning/interview-reviews`：分页列表、状态筛选、新建入口。
 - `/admin/learning/interview-reviews/new`：metadata、材料上传、解析预览、问答校正。
 - `/admin/learning/interview-reviews/[id]`：草稿继续编辑、分析状态、报告详情、待确认行动。
+- `/admin/learning/interview-reviews/[id]/runs/[runId]`：内部排查页，展示一次 Agent Run 的状态、检索、工具调用、token、耗时、错误和事件回放。
 
 ### 9.2 报告布局
 
@@ -220,6 +239,8 @@ Python Agent 内部提供 parse、analyze、reference-answer 和私有 Notion �
 - stale `analyzing` 任务转为 `failed/analysis`，允许用户 retry。
 - LLM 输出使用固定 JSON Schema，格式错误重试一次。
 - 引用必须通过服务端 allowlist 校验；无效引用被移除，相关内容降级为 AI 通用建议或缺少个人证据。
+- run trace 只用于 owner 内部排查，不展示给公开页面；trace 日志必须脱敏，不保存原始材料正文。
+- 评估集只保存可脱敏的固定问题、期望行为和失败样例摘要，不保存额外敏感材料。
 - 私有 Notion 索引只允许 owner 分区检索，公开聊天和公开 API 无权访问。
 - 日志不得记录原始简历、完整问答、Notion 正文、token 或服务密钥。
 
@@ -235,8 +256,10 @@ Python Agent 内部提供 parse、analyze、reference-answer 和私有 Notion �
 8. 未确认、忽略或过期建议不写正式数据。
 9. Notion 不可用、AI 超时、非法文件、解析为空、无效引用均有明确错误或降级状态。
 10. owner 隔离、私有索引隔离和公开聊天负例通过。
-11. `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
-12. 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
+11. 每次 analyze / retry / reference-answer 都生成可按 `run_id` 查询的 trace，能看到检索、工具、token、耗时和错误。
+12. 固定 `eval_cases` 回归集覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后输出 pass rate、失败样例和回归报告。
+13. `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
+14. 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
 
 ## 12. 实施约束
 

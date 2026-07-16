@@ -479,6 +479,36 @@
   - `tool_call_id` 用于 tool 消息关联到对应的 tool_call。
   - 不做软删除（消息随对话一起删除）。
 
+### agent_stream_event
+
+- **用途**：Agent 单次运行的 SSE 事件日志，支撑断线/刷新后的事件补发和续接。
+- **DDL**：
+  ```sql
+  CREATE TABLE agent_stream_event (
+    id                BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    run_id            VARCHAR(64)     NOT NULL              COMMENT '一次用户消息对应的一次 Agent run',
+    conversation_id   BIGINT UNSIGNED NOT NULL              COMMENT '所属对话，FK agent_conversation.id',
+    owner_id          BIGINT UNSIGNED NOT NULL              COMMENT '所属用户，FK sys_user.id',
+    seq               INT UNSIGNED    NOT NULL              COMMENT 'run 内递增序号，从 1 开始',
+    event_type        VARCHAR(32)     NOT NULL              COMMENT 'run_started/token/tool_call/tool_result/done/error',
+    payload           JSON            NOT NULL              COMMENT 'SSE data JSON',
+    created_at        DATETIME(3)     NOT NULL,
+    UNIQUE KEY uk_run_seq (run_id, seq),
+    KEY idx_run_created (run_id, created_at),
+    KEY idx_conversation (conversation_id),
+    KEY idx_owner_run (owner_id, run_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent SSE 事件日志';
+  ```
+- **索引**：
+  - `uk_run_seq(run_id, seq)`：保证同一 run 内事件顺序唯一，支撑按 `seq > after_seq` 补流。
+  - `idx_run_created(run_id, created_at)`：支撑按 run 顺序回放事件。
+  - `idx_owner_run(owner_id, run_id)`：支撑补流接口的 owner 鉴权。
+- **关联接口**：`POST /api/chat`、`GET /api/chat/runs/{run_id}/events`。
+- **备注**：
+  - `payload.type` 与 `event_type` 保持一致。
+  - `payload` 内必须包含 `run_id` 和 `seq`，前端可直接持久化续接进度。
+  - `done` / `error` 事件代表 run 终止；服务重启后如果没有终止事件且内存中没有 active run，只能回放已落库事件并返回不可继续错误。
+
 ## 本阶段不做
 
 - 不做 `agent_memory` 表（Agent 长期记忆，留 Phase 6）。

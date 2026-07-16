@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -12,20 +13,25 @@ from app.config import get_settings
 settings = get_settings()
 BACKEND_URL = settings.backend_url
 
-# Token to use for backend calls (set per-request by the chat handler)
-_request_token: str = ""
+# Token to use for backend calls (set per request by the chat handler)
+_request_token_var: ContextVar[str] = ContextVar("request_token", default="")
 
 
 def set_request_token(token: str):
     """Set the token for the current request (pass-through from user)."""
-    global _request_token
-    _request_token = token
+    _request_token_var.set(token or "")
+
+
+def clear_request_token():
+    """Clear the request token for the current context."""
+    _request_token_var.set("")
 
 
 def _get_token() -> str:
     """Get auth token - prefer pass-through token, fallback to service login."""
-    if _request_token:
-        return _request_token
+    request_token = _request_token_var.get()
+    if request_token:
+        return request_token
     resp = httpx.post(
         f"{BACKEND_URL}/api/auth/login",
         json={"username": "owner", "password": "owner123"},
@@ -43,8 +49,9 @@ _cached_token: str = ""
 
 def _ensure_token() -> str:
     global _cached_token
-    if _request_token:
-        return _request_token
+    request_token = _request_token_var.get()
+    if request_token:
+        return request_token
     if not _cached_token:
         _cached_token = _get_token()
     return _cached_token

@@ -1,4 +1,4 @@
-"""SQLAlchemy models for agent_conversation and agent_message."""
+"""SQLAlchemy models for agent conversation persistence."""
 
 from datetime import datetime
 from sqlalchemy import Column, BigInteger, String, Text, Integer, DateTime, JSON
@@ -29,4 +29,17 @@ class AgentMessage(Base):
     tool_calls = Column(JSON, nullable=True)
     tool_call_id = Column(String(64), nullable=True)
     tokens_used = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+
+class AgentStreamEvent(Base):
+    __tablename__ = "agent_stream_event"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    run_id = Column(String(64), nullable=False)
+    conversation_id = Column(BigInteger, nullable=False)
+    owner_id = Column(BigInteger, nullable=False)
+    seq = Column(Integer, nullable=False)
+    event_type = Column(String(32), nullable=False)
+    payload = Column(JSON, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)

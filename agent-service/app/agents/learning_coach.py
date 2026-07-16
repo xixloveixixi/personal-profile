@@ -1,7 +1,8 @@
 """Learning Coach Agent - LangGraph Implementation."""
 
-from typing import TypedDict, Annotated, Sequence
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
+from typing import TypedDict, Annotated
+from langchain_core.messages import BaseMessage, SystemMessage, message_chunk_to_message
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
@@ -87,12 +88,22 @@ def create_agent():
     write_llm = get_llm().bind_tools(ALL_TOOLS)
 
     # Define nodes
-    def agent_node(state: AgentState):
+    async def agent_node(state: AgentState, config: RunnableConfig):
         """Main agent reasoning node."""
         messages = state["messages"]
         full_messages = [SystemMessage(content=SYSTEM_PROMPT)] + list(messages)
         llm = write_llm if state.get("allow_write_tools", False) else read_llm
-        response = llm.invoke(full_messages)
+        chunks = []
+        async for chunk in llm.astream(full_messages, config=config):
+            chunks.append(chunk)
+
+        if not chunks:
+            response = await llm.ainvoke(full_messages, config=config)
+        else:
+            response = chunks[0]
+            for chunk in chunks[1:]:
+                response = response + chunk
+            response = message_chunk_to_message(response)
         return {"messages": [response]}
 
     def should_continue(state: AgentState):
