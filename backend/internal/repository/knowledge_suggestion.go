@@ -34,6 +34,7 @@ type KnowledgeSuggestionFilters struct {
 	SuggestionType string
 	GoalID         uint64
 	ConversationID uint64
+	ReviewID       uint64
 }
 
 type KnowledgeSuggestionApplyResult struct {
@@ -140,10 +141,21 @@ func (r *KnowledgeSuggestionRepo) FindAllByOwnerID(ownerID uint64, filters Knowl
 	if filters.ConversationID > 0 {
 		query = query.Where("source_conversation_id = ?", filters.ConversationID)
 	}
+	if filters.ReviewID > 0 {
+		query = query.Where("source_interview_review_id = ?", filters.ReviewID)
+	}
 
 	var suggestions []model.KnowledgeSuggestion
 	err := query.Order("created_at DESC, id DESC").Find(&suggestions).Error
 	return suggestions, err
+}
+
+// ExpirePendingByReviewID 将复盘删除时关联的 pending 建议转为 expired。
+func (r *KnowledgeSuggestionRepo) ExpirePendingByReviewID(ownerID, reviewID uint64) (int64, error) {
+	result := r.db.Model(&model.KnowledgeSuggestion{}).
+		Where("owner_id = ? AND source_interview_review_id = ? AND status = ?", ownerID, reviewID, "pending").
+		Updates(map[string]any{"status": "expired", "resolved_at": gorm.Expr("CURRENT_TIMESTAMP(3)")})
+	return result.RowsAffected, result.Error
 }
 
 func (r *KnowledgeSuggestionRepo) Create(suggestion *model.KnowledgeSuggestion) error {

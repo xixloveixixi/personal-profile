@@ -2929,3 +2929,32 @@
 ### Gate 状态
 - [x] 可恢复 SSE 补流接口具备本机压力测试数据。
 - [x] 临时 benchmark 数据已清理。
+
+## 2026-07-17（Stage 13 Day 2-3）
+
+### 今日目标
+- 在 Gate C 已由用户确认后，启动 Stage 13 的首个编码闭环。
+- 完成复盘数据层基础结构和 .docx / .md / .txt 解析 fixture。
+
+### 今日完成
+- 按 git-worktree-flow 创建 feature/stage13-data-layer 与 feature/stage13-parser 两个隔离 worktree，并尝试启动两个 subagent；两个 worker 连续无产出后关闭，主 agent 接管同一范围。
+- 新增 Stage 13 migration backend/migrations/0007_interview_review.sql，包含 3 张复盘表和 knowledge_suggestion.source_interview_review_id 幂等扩展。
+- 新增 InterviewReview / InterviewReviewQuestion / InterviewReviewCitation GORM model 和 owner 隔离 repository 基础方法。
+- 新增 agent-service/app/services/interview_parser.py，支持 .txt、.md、.docx 最小解析、问答识别、10 MB/扩展名/MIME/签名校验和临时文件清理。
+- 新增 8 项标准库 unittest fixture，覆盖三种格式、非法扩展名、伪造 docx、空问答和异常路径清理。
+- GOCACHE=/tmp/personal-profile-go-cache go test ./...、go build ./...、Python py_compile 和解析器 unittest 全部通过。
+
+### 当前阻塞
+- 本机 MySQL 当前未启动，mysql -u pp_app ... 无法连接；0007_interview_review.sql 尚未做真库灌入和重复执行验收。
+- Stage 13 Go handler/router、Agent 内部 endpoint、Notion 私有检索和前端页面尚未开始。
+
+### 关键决策
+- .docx 首版使用 Python 标准库 ZIP/XML 提取段落文本，不新增未安装的 python-docx 运行时依赖；文件签名仍要求 OOXML zip 结构和 word/document.xml。
+- 本闭环只落地数据层和 parser，不提前实现 API 编排，保持 Day 2-3 的文件边界。
+- Gate C 的勾选权仍归用户；本日志只记录用户已确认，不代勾 stage-plan 中的 Gate C。
+
+### 明日第一步
+- 等用户确认本闭环产出物后，启动 Stage 13 Day 4：Go 复盘草稿 API 和前端最小新建/校正流程。
+
+### 耗时 / 预估
+- 本闭环完成；MySQL 真库 migration 验收待后续服务启动时补齐。
