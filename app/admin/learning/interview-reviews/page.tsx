@@ -63,7 +63,7 @@ export default function InterviewReviewsPage() {
       dataIndex: 'title',
       key: 'title',
       render: (value: string, record) => (
-        <Link href={`/admin/learning/interview-reviews/new?reviewId=${record.id}`}>
+        <Link href={`/admin/learning/interview-reviews/${record.id}`}>
           {value}
         </Link>
       ),

@@ -1,13 +1,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Alert, Button, Card, Divider, Input, Space, Tag, Typography, message } from 'antd'
-import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
+import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlayCircleOutlined, PlusOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 
 import {
+  analyzeInterviewReview,
   createInterviewReview,
   getInterviewReview,
   parseInterviewReviewMaterials,
+  retryInterviewReview,
   updateInterviewReviewDraft,
   type InterviewResumeSummary,
   type InterviewReviewQuestion,
@@ -34,6 +37,7 @@ export default function NewInterviewReviewPage({
 }: {
   searchParams?: { reviewId?: string }
 }) {
+  const router = useRouter()
   const [title, setTitle] = useState('')
   const [company, setCompany] = useState('')
   const [position, setPosition] = useState('')
@@ -47,6 +51,7 @@ export default function NewInterviewReviewPage({
   const [reviewId, setReviewId] = useState<number | null>(null)
   const [questions, setQuestions] = useState<InterviewReviewQuestion[]>([])
   const [status, setStatus] = useState('draft')
+  const [failureStage, setFailureStage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [messageApi, contextHolder] = message.useMessage()
@@ -68,6 +73,7 @@ export default function NewInterviewReviewPage({
         setResumeSummary(review.resumeSummary)
         setQuestions(normalizeQuestions(review.questions))
         setStatus(review.status)
+        setFailureStage(review.failureStage)
       })
       .catch((err: unknown) => {
         setError(err instanceof ApiError ? err.message : '加载复盘失败')
@@ -87,6 +93,7 @@ export default function NewInterviewReviewPage({
     })
     setReviewId(created.id)
     setStatus(created.status)
+    setFailureStage(created.failureStage)
     return created.id
   }
 
@@ -104,6 +111,7 @@ export default function NewInterviewReviewPage({
       setJdSummary(parsed.jdSummary)
       setResumeSummary(parsed.resumeSummary)
       setStatus(parsed.status)
+      setFailureStage(null)
       messageApi.success('材料解析完成，请校正问答后保存')
     } catch (err) {
       setError(err instanceof ApiError || err instanceof Error ? err.message : '材料解析失败')
@@ -140,19 +148,19 @@ export default function NewInterviewReviewPage({
     ]))
   }
 
-  const saveDraft = async () => {
+  const saveDraft = async (): Promise<boolean> => {
     if (!reviewId) {
       setError('请先上传并解析问答文档')
-      return
+      return false
     }
     const normalized = normalizeQuestions(questions)
     if (!normalized.some((item) => item.question.trim() && item.answer.trim())) {
       setError('至少保留一组完整的问题和回答')
-      return
+      return false
     }
     if (normalized.some((item) => !item.question.trim() || !item.answer.trim())) {
       setError('请补全或删除空的问题和回答')
-      return
+      return false
     }
     setBusy(true)
     setError('')
@@ -169,9 +177,42 @@ export default function NewInterviewReviewPage({
       })
       setQuestions(normalizeQuestions(saved.questions))
       setStatus(saved.status)
+      setFailureStage(saved.failureStage)
       messageApi.success('复盘草稿已保存')
+      return true
     } catch (err) {
       setError(err instanceof ApiError || err instanceof Error ? err.message : '保存失败')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const startAnalysis = async () => {
+    if (!reviewId) {
+      setError('请先上传并解析问答文档')
+      return
+    }
+    const isRetry = status === 'failed' && failureStage === 'analysis'
+    if (status !== 'ready' && !isRetry) {
+      setError('当前状态不能开始分析')
+      return
+    }
+
+    setError('')
+    if (!isRetry && !(await saveDraft())) return
+
+    setBusy(true)
+    try {
+      const result = isRetry
+        ? await retryInterviewReview(reviewId)
+        : await analyzeInterviewReview(reviewId)
+      setStatus(result.status)
+      setFailureStage(null)
+      messageApi.success(isRetry ? '已重新开始分析' : '分析已启动')
+      router.push(`/admin/learning/interview-reviews/${reviewId}`)
+    } catch (err) {
+      setError(err instanceof ApiError || err instanceof Error ? err.message : '启动分析失败')
     } finally {
       setBusy(false)
     }
@@ -187,8 +228,13 @@ export default function NewInterviewReviewPage({
             <Typography.Text type="secondary">先解析材料，再校正问答并保存草稿</Typography.Text>
           </div>
           <Space>
-            {reviewId && <Tag color={status === 'ready' ? 'blue' : 'default'}>#{reviewId} · {status}</Tag>}
+            {reviewId && <Tag color={status === 'ready' ? 'blue' : status === 'analyzing' ? 'processing' : status === 'completed' ? 'green' : status === 'failed' ? 'red' : 'default'}>#{reviewId} · {status}</Tag>}
             <Button type="primary" icon={<SaveOutlined />} loading={busy} onClick={() => void saveDraft()}>保存草稿</Button>
+            {(status === 'ready' || (status === 'failed' && failureStage === 'analysis')) && (
+              <Button type="primary" icon={<PlayCircleOutlined />} loading={busy} onClick={() => void startAnalysis()}>
+                {status === 'failed' ? '重新分析' : '开始分析'}
+              </Button>
+            )}
           </Space>
         </div>
 

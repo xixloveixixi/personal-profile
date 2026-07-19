@@ -98,3 +98,26 @@ class InterviewAnalyzeResponse(InterviewAnalysisModel):
     questions: List[InterviewAnalyzeQuestionResult]
     citations: List[InterviewAnalysisCitation] = Field(default_factory=list)
     suggestions: List[InterviewAnalysisSuggestion] = Field(default_factory=list)
+
+
+class InterviewReferenceAnswerRequest(InterviewAnalysisModel):
+    owner_id: int = Field(alias="ownerId", gt=0)
+    review_id: int = Field(alias="reviewId", gt=0)
+    question_id: int = Field(alias="questionId", gt=0)
+    title: str = Field(min_length=1)
+    company: str = ""
+    position: str = ""
+    interview_round: str = Field(default="", alias="interviewRound")
+    interview_date: Optional[str] = Field(default=None, alias="interviewDate")
+    jd_summary: Optional[str] = Field(default=None, alias="jdSummary")
+    resume_summary: Optional[InterviewResumeSummaryPayload] = Field(default=None, alias="resumeSummary")
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
+
+
+class InterviewReferenceAnswerResponse(InterviewAnalysisModel):
+    run_id: str = Field(alias="runId", min_length=1)
+    question_id: int = Field(alias="questionId", gt=0)
+    reference_answer: str = Field(alias="referenceAnswer", min_length=1)
+    generated_at: str = Field(alias="generatedAt", min_length=1)
+    citations: List[InterviewAnalysisCitation] = Field(default_factory=list)

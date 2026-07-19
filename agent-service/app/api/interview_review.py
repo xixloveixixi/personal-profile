@@ -5,9 +5,14 @@ from typing import Optional
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 
 from app.config import get_settings
-from app.models.interview_analysis import InterviewAnalyzeRequest, InterviewAnalyzeResponse
+from app.models.interview_analysis import (
+    InterviewAnalyzeRequest,
+    InterviewAnalyzeResponse,
+    InterviewReferenceAnswerRequest,
+    InterviewReferenceAnswerResponse,
+)
 from app.models.schemas import InterviewParseResponse, InterviewQuestion, InterviewResumeSummary
-from app.services.interview_analyzer import analyze_interview_review
+from app.services.interview_analyzer import analyze_interview_review, generate_reference_answer
 from app.services.interview_parser import InterviewParserError, parse_interview_material, summarize_resume_material
 
 router = APIRouter()
@@ -70,5 +75,23 @@ async def analyze_interview_review_materials(
 
     try:
         return analyze_interview_review(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/internal/interview-reviews/reference-answer",
+    response_model=InterviewReferenceAnswerResponse,
+)
+async def generate_interview_reference_answer(
+    request: InterviewReferenceAnswerRequest,
+    x_internal_service_token: str = Header(default="", alias="X-Internal-Service-Token"),
+):
+    settings = get_settings()
+    if x_internal_service_token != settings.internal_service_token:
+        raise HTTPException(status_code=401, detail="Invalid internal service token")
+
+    try:
+        return generate_reference_answer(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

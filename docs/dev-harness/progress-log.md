@@ -3084,3 +3084,77 @@
 - [x] analyze 异步状态机、幂等、stale 恢复和 analysis retry 已实现并通过真实联调。
 - [x] report/question analysis/citation 已按 owner/review 事务化持久化并通过详情接口验收。
 - [ ] LLM 真实分析、reference-answer、pending 建议和浏览器报告页留待后续 Gate E。
+
+## 2026-07-19（Stage 13 Day 7）
+
+### 今日目标
+- 完成双栏报告详情页、来源展示和按需参考答案闭环。
+
+### 今日完成
+- 用户确认 Stage 13 Day 7 Gate C 已学习；不代勾 `stage-plan.md` 中的 Gate C。
+- 按 `git-worktree-flow` 创建 `feature/stage13-day7-api` 与 `feature/stage13-day7-ui` 两个隔离 worktree，并启动两个 subagent；worker 未形成可用提交，主 agent 接管已批准的、不重叠文件范围。
+- Agent 新增严格 Pydantic reference-answer 请求/响应模型和内部接口；复用私有 Notion 检索与 citation allowlist，命中、无命中和不可用索引均返回明确来源。
+- Go 新增 owner 隔离的 reference-answer 路由；repository 在事务内锁定 review/question，幂等保存参考答案、生成时间和 `question:<id>:reference` 引用，重复请求直接返回既有结果。
+- 复盘详情 DTO 返回 reference answer 字段；前端新增 `/admin/learning/interview-reviews/[id]` 双栏报告页，移动端上下排列，按可见性每 2 秒轮询分析状态，支持来源展示和按题生成参考答案；列表标题改为详情入口。
+- 新增 reference-answer 离线测试，覆盖未知字段拒绝、owner/database 隔离、Notion metadata allowlist 和 unavailable 降级。
+
+### 验收结果
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go build ./...`：通过。
+- `.venv/bin/python -m unittest discover -s tests`：29/29 通过。
+- `PYTHONPYCACHEPREFIX=/tmp/personal-profile-pycache .venv/bin/python -m py_compile ...`：通过。
+- `npm run type-check`：通过。
+- `npm run build`：通过；仅有既有 ESLint/metadata warning。
+- `npm run harness:check`：通过，Gate C/E/F 保持未勾选 warning。
+- `git diff --check`：通过。
+
+### 当前阻塞
+- 无代码阻塞。真实浏览器登录态下的报告页、来源链接和参考答案点击验收，以及真实 Notion/Supabase 索引仍需后续 Gate E 闭环。
+
+### 关键决策
+- 参考答案首次生成由 Go repository 事务锁保证并发幂等；Agent 只接受服务端构造的来源上下文，不接受客户端或模型自带标题、URL 和 source key。
+- Day 7 不提前实现 weakness / plan_update 确认卡片，右栏只展示报告关联行动数量和空状态，建议联动留给 Day 8。
+
+### Gate 状态
+- [x] 参考答案内部/对外接口、owner 隔离、幂等保存和引用 allowlist 已通过离线测试。
+- [x] 双栏报告页、移动端布局、分析轮询、来源链接和参考答案交互已通过 type-check/build。
+- [ ] 真实浏览器报告页与按需参考答案点击验收留待用户共同确认。
+
+## 2026-07-19（Stage 13 Day 7：开始分析入口）
+
+### 今日目标
+- 在复盘新建/校正页提供明确的“开始分析”入口，完成保存草稿后启动分析、失败重试和详情页跳转的小闭环。
+
+### 今日完成
+- 用户确认按钮放置在页面顶部，与“保存草稿”并列。
+- 前端新增 `analyzeInterviewReview` 与 `retryInterviewReview` API client。
+- `ready` 状态点击“开始分析”时先保存当前校正内容，再调用 analyze；保存失败不会启动分析。
+- `failed/analysis` 状态展示“重新分析”，其他分析中、已完成和材料解析失败状态不展示分析入口。
+- 分析启动成功后跳转到复盘详情页，详情页继续展示 `analyzing -> completed` 状态轮询和报告内容。
+- 按用户要求启动 subagent 做只读状态机审查；未产生代码提交，主工作区保留已审查实现。
+
+### 验收结果
+- `npm run type-check`：通过。
+- `npm run build`：通过；仅有项目既有 ESLint、Browserslist 和 metadata warning。
+- `npm run harness:check`：通过，0 errors；Gate C/E/F 未代勾，保留项目 warning。
+- `git diff --check`：通过。
+- 真实浏览器点击“开始分析”、详情页状态轮询和完成态展示仍需用户共同验收。
+
+### 当前阻塞
+- 无代码阻塞。等待用户在已启动服务中完成浏览器验收；真实 Notion/Supabase 索引和后续建议联动仍不在本闭环范围内。
+
+### 下一步
+- 用户验收通过后，再进入下一个小闭环；本轮不提前推进 Day 8。
+
+### Gate 状态
+- [x] 开始分析/重新分析按钮与保存草稿、API 调用、详情页跳转已通过类型检查和生产构建。
+- [ ] 真实浏览器完成“上传 -> 校正 -> 保存草稿 -> 开始分析 -> 详情页观察状态”的 Gate E 验收。
+
+### 验收环境修复
+- 真实浏览器验收时发现旧 `next dev` 与 `npm run build` 共用 `.next` 生成目录，导致 webpack runtime 报缺失 chunk `./8948.js`。已停止旧前端进程、将旧 `.next` 移至可回退目录并重新启动单一 dev server。
+- 修复后 `GET http://127.0.0.1:3000/admin/login` 返回 200，Go API `:8080/api/health` 和 Agent `:8002/health` 均返回 200。
+
+### 追加修复
+- 发现从复盘列表进入详情页时顶部没有“开始分析”入口；已在详情页状态标签旁补充“开始分析/重新分析”按钮。
+- 详情页 `ready` 状态调用 analyze，`failed/analysis` 状态调用 retry；启动成功后直接在当前详情页进入自动轮询。
+- `npm run type-check`、`npm run harness:check`、`git diff --check` 通过。

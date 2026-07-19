@@ -2,9 +2,12 @@ package repository
 
 import (
 	"errors"
+	"strconv"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/jiangyixi/personal-profile/backend/internal/model"
 )
@@ -169,6 +172,106 @@ func (r *InterviewReviewRepo) SaveDraft(ownerID uint64, review *model.InterviewR
 		}
 		return nil
 	})
+}
+
+type InterviewReferenceAnswerSaveResult struct {
+	Question  model.InterviewReviewQuestion
+	Citations []model.InterviewReviewCitation
+}
+
+// SaveReferenceAnswer persists one generated answer and its question-scoped citations.
+// The review and question locks make duplicate clicks idempotent even when both
+// requests reach the Agent before either response is returned.
+func (r *InterviewReviewRepo) SaveReferenceAnswer(
+	ownerID, reviewID, questionID uint64,
+	answer string,
+	generatedAt time.Time,
+	citations []InterviewReviewCitationInput,
+) (InterviewReferenceAnswerSaveResult, error) {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return InterviewReferenceAnswerSaveResult{}, errors.New("reference answer is required")
+	}
+	if generatedAt.IsZero() {
+		generatedAt = time.Now().UTC()
+	}
+
+	result := InterviewReferenceAnswerSaveResult{}
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var review model.InterviewReview
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND owner_id = ?", reviewID, ownerID).First(&review).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if review.Status != "completed" {
+			return ErrInterviewReviewInvalidState
+		}
+
+		var question model.InterviewReviewQuestion
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND review_id = ? AND owner_id = ?", questionID, reviewID, ownerID).
+			First(&question).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+
+		if question.ReferenceAnswer == nil {
+			question.ReferenceAnswer = &answer
+			question.ReferenceAnswerGeneratedAt = &generatedAt
+			if err := tx.Save(&question).Error; err != nil {
+				return err
+			}
+			if err := tx.Where(
+				"owner_id = ? AND review_id = ? AND question_id = ? AND scope_key = ?",
+				ownerID, reviewID, questionID, referenceCitationScope(questionID),
+			).Delete(&model.InterviewReviewCitation{}).Error; err != nil {
+				return err
+			}
+			for _, citation := range citations {
+				if citation.QuestionID == nil || *citation.QuestionID != questionID || citation.ScopeKey != referenceCitationScope(questionID) {
+					return errors.New("reference citation scope is invalid")
+				}
+				if strings.TrimSpace(citation.SourceKey) == "" || strings.TrimSpace(citation.SourceTitle) == "" {
+					return errors.New("reference citation metadata is incomplete")
+				}
+				retrievedAt := citation.RetrievedAt
+				if retrievedAt.IsZero() {
+					retrievedAt = time.Now().UTC()
+				}
+				row := model.InterviewReviewCitation{
+					OwnerID: ownerID, ReviewID: reviewID, QuestionID: citation.QuestionID,
+					ScopeKey: citation.ScopeKey, SourceType: citation.SourceType, SourceKey: citation.SourceKey,
+					SourceTitle: citation.SourceTitle, SourceURL: citation.SourceURL, NotionPageID: citation.NotionPageID,
+					SourceLastEditedAt: citation.SourceLastEditedAt, ContentHash: citation.ContentHash,
+					RetrievedAt: retrievedAt,
+				}
+				if err := tx.Create(&row).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		var savedCitations []model.InterviewReviewCitation
+		if err := tx.Where(
+			"owner_id = ? AND review_id = ? AND question_id = ? AND scope_key = ?",
+			ownerID, reviewID, questionID, referenceCitationScope(questionID),
+		).Order("id ASC").Find(&savedCitations).Error; err != nil {
+			return err
+		}
+		result.Question = question
+		result.Citations = savedCitations
+		return nil
+	})
+	return result, err
+}
+
+func referenceCitationScope(questionID uint64) string {
+	return "question:" + strconv.FormatUint(questionID, 10) + ":reference"
 }
 
 func (r *InterviewReviewRepo) DeleteByIDAndOwnerID(id, ownerID uint64) error {

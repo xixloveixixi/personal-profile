@@ -46,6 +46,24 @@ Harness 一词既可以指 Agent 运行外壳，也可以指研发流程控制�
 
 当前项目优先落地研发 Harness。
 
+## subagent worktree 路径必须在 worker 完成后复核
+
+### 场景
+
+本轮 Stage 13 Day 7 已创建 API/UI 隔离 worktree 并启动 subagent，但 worker 未提交可用代码；其中一个 worker 的未提交改动出现在主工作区，不能仅依据初始 prompt 假设修改一定发生在指定 worktree。
+
+### 原因
+
+subagent 可能继承主线程 cwd，或在执行过程中没有实际切换到 prompt 指定的 worktree；隔离目录和分支只在 Git 层存在，不等于 worker 命令已经使用正确 cwd。
+
+### 解决方案
+
+每个 worker 返回后立即检查主工作区与目标 worktree 的 `git status --short --branch`、`git log` 和 `git diff --stat`；合并前确认改动归属和提交 SHA。发现主工作区被意外修改时，先审查并决定是否保留，不能直接覆盖或丢弃。
+
+### 下次如何避免
+
+把 worktree 路径写入 worker 的首条命令和最终验收输出；worker 完成后先做双目录状态检查，再开始 review/merge。
+
 ## 学习范围发散风险
 
 ### 场景
@@ -665,6 +683,26 @@ about 时间线已经完成数据库化，但首轮清理时只看到了 `timeli
 - 新增路由后，先看启动日志里是否出现对应路径，再做 curl 验收。
 - 如果代码里明明注册了路由但接口仍返回 404，优先怀疑“旧进程未重启”，不要先怀疑实现本身。
 - 把“查看启动日志中的路由清单”纳入后端 Gate E 验收习惯动作。
+
+## Next.js build 与 dev 共用 `.next` 会造成缺失 chunk
+
+### 场景
+
+先执行 `npm run build`，再复用旧的 `next dev` 进程进行浏览器验收时，登录页报 `Cannot find module './8948.js'`，堆栈指向 `.next/server/webpack-runtime.js`。
+
+### 原因
+
+生产构建和开发热更新都写入 `.next`。旧 dev bundler 仍持有上一轮 chunk manifest，而 build 或另一次重启替换了生成目录，导致 runtime 引用了已经不存在的 chunk。
+
+### 解决方案
+
+- 验收前不要让 `next build` 和旧 `next dev` 进程同时复用同一个 `.next`。
+- 发现缺失 chunk 时，先停止占用 3000 的旧 Next 进程，再清理或移动整个 `.next` 目录，最后只启动一个 `npm run dev`。
+- 重启后用 `curl http://127.0.0.1:3000/admin/login` 确认返回 200，不能只看端口处于监听状态。
+
+### 下次如何避免
+
+本地浏览器验收阶段保持 dev server 单实例；需要跑生产构建时，构建完成后重新启动 dev server，或为 build/dev 使用隔离的构建目录。
 
 ## brainstorming 临时视觉草图目录未忽略导致 git 状态污染
 

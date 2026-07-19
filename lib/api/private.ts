@@ -33,6 +33,54 @@ export interface InterviewReviewQuestion {
   sortOrder: number
   question: string
   answer: string
+  analysis?: InterviewReviewQuestionAnalysis | null
+  referenceAnswer?: string | null
+  referenceAnswerGeneratedAt?: string | null
+}
+
+export interface InterviewReviewQuestionAnalysis {
+  summary: string
+  findings: string[]
+  improvementFramework: string[]
+  keyPoints: string[]
+  evidenceCitationIds?: number[]
+  evidenceCitationKeys?: string[]
+  personalEvidenceStatus: 'supported' | 'conflict' | 'missing'
+}
+
+export interface InterviewReviewCitation {
+  id: number
+  questionId: number | null
+  scopeKey: string
+  sourceType: 'answer' | 'resume' | 'notion' | 'ai_general' | string
+  sourceKey: string
+  sourceTitle: string
+  sourceUrl: string | null
+  notionPageId?: string | null
+  sourceLastEditedAt?: string | null
+  contentHash?: string | null
+  retrievedAt?: string
+}
+
+export interface InterviewReviewReportBullet {
+  title: string
+  description: string
+  citationIds?: number[]
+  citationKeys?: string[]
+}
+
+export interface InterviewReviewReport {
+  overallSummary: string
+  strengths: InterviewReviewReportBullet[]
+  risks: InterviewReviewReportBullet[]
+  actionSuggestionIds: number[]
+}
+
+export interface InterviewReferenceAnswerResponse {
+  questionId: number
+  referenceAnswer: string
+  generatedAt: string
+  citations: Array<Pick<InterviewReviewCitation, 'id' | 'sourceType' | 'sourceTitle' | 'sourceUrl'>>
 }
 
 export interface InterviewResumeSummary {
@@ -76,6 +124,9 @@ export interface InterviewReviewDraft {
   jdSummary: string | null
   resumeSummary: InterviewResumeSummary | null
   questions: InterviewReviewQuestion[]
+  knowledgeStatus?: string
+  report?: InterviewReviewReport | null
+  citations?: InterviewReviewCitation[]
   updatedAt?: string
 }
 
@@ -85,6 +136,11 @@ export interface InterviewReviewParseResponse {
   jdSummary: string | null
   resumeSummary: InterviewResumeSummary | null
   questions: InterviewReviewQuestion[]
+}
+
+export interface InterviewReviewAnalysisStartResponse {
+  id: number
+  status: 'analyzing' | string
 }
 
 export interface InterviewReviewMetadataPayload {
@@ -132,6 +188,30 @@ export function getInterviewReview(id: number): Promise<InterviewReviewDraft> {
   return adminFetch<InterviewReviewDraft>(
     `/api/private/learning/interview-reviews/${id}`,
     { cache: 'no-store' },
+  )
+}
+
+export function generateInterviewReferenceAnswer(
+  reviewId: number,
+  questionId: number,
+): Promise<InterviewReferenceAnswerResponse> {
+  return adminFetch<InterviewReferenceAnswerResponse>(
+    `/api/private/learning/interview-reviews/${reviewId}/questions/${questionId}/reference-answer`,
+    { method: 'POST' },
+  )
+}
+
+export function analyzeInterviewReview(id: number): Promise<InterviewReviewAnalysisStartResponse> {
+  return adminFetch<InterviewReviewAnalysisStartResponse>(
+    `/api/private/learning/interview-reviews/${id}/analyze`,
+    { method: 'POST' },
+  )
+}
+
+export function retryInterviewReview(id: number): Promise<InterviewReviewAnalysisStartResponse> {
+  return adminFetch<InterviewReviewAnalysisStartResponse>(
+    `/api/private/learning/interview-reviews/${id}/retry`,
+    { method: 'POST' },
   )
 }
 

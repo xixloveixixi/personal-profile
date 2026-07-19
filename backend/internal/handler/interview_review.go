@@ -56,11 +56,13 @@ type interviewReviewListItemDTO struct {
 }
 
 type interviewReviewQuestionDTO struct {
-	ID        uint64          `json:"id,omitempty"`
-	SortOrder int             `json:"sortOrder"`
-	Question  string          `json:"question"`
-	Answer    string          `json:"answer"`
-	Analysis  json.RawMessage `json:"analysis,omitempty"`
+	ID                         uint64          `json:"id,omitempty"`
+	SortOrder                  int             `json:"sortOrder"`
+	Question                   string          `json:"question"`
+	Answer                     string          `json:"answer"`
+	Analysis                   json.RawMessage `json:"analysis,omitempty"`
+	ReferenceAnswer            *string         `json:"referenceAnswer,omitempty"`
+	ReferenceAnswerGeneratedAt *string         `json:"referenceAnswerGeneratedAt,omitempty"`
 }
 
 type interviewReviewCitationDTO struct {
@@ -177,6 +179,43 @@ type agentAnalyzeCitation struct {
 	ContentHash        *string `json:"contentHash"`
 }
 
+type interviewReferenceAnswerDTO struct {
+	QuestionID      uint64                                `json:"questionId"`
+	ReferenceAnswer string                                `json:"referenceAnswer"`
+	GeneratedAt     string                                `json:"generatedAt"`
+	Citations       []interviewReferenceAnswerCitationDTO `json:"citations"`
+}
+
+type interviewReferenceAnswerCitationDTO struct {
+	ID          uint64  `json:"id"`
+	SourceType  string  `json:"sourceType"`
+	SourceTitle string  `json:"sourceTitle"`
+	SourceURL   *string `json:"sourceUrl"`
+}
+
+type agentReferenceAnswerRequest struct {
+	OwnerID        uint64          `json:"ownerId"`
+	ReviewID       uint64          `json:"reviewId"`
+	QuestionID     uint64          `json:"questionId"`
+	Title          string          `json:"title"`
+	Company        string          `json:"company"`
+	Position       string          `json:"position"`
+	InterviewRound string          `json:"interviewRound"`
+	InterviewDate  *string         `json:"interviewDate"`
+	JDSummary      *string         `json:"jdSummary"`
+	ResumeSummary  json.RawMessage `json:"resumeSummary,omitempty"`
+	Question       string          `json:"question"`
+	Answer         string          `json:"answer"`
+}
+
+type agentReferenceAnswerResponse struct {
+	RunID           string                 `json:"runId"`
+	QuestionID      uint64                 `json:"questionId"`
+	ReferenceAnswer string                 `json:"referenceAnswer"`
+	GeneratedAt     string                 `json:"generatedAt"`
+	Citations       []agentAnalyzeCitation `json:"citations"`
+}
+
 func (h *InterviewReviewHandler) List(c *gin.Context) {
 	page, pageSize, err := parseInterviewPagination(c)
 	if err != nil {
@@ -283,6 +322,215 @@ func (h *InterviewReviewHandler) Analyze(c *gin.Context) {
 
 func (h *InterviewReviewHandler) Retry(c *gin.Context) {
 	h.startAnalysis(c, true)
+}
+
+func (h *InterviewReviewHandler) ReferenceAnswer(c *gin.Context) {
+	reviewID, err := parseReviewID(c)
+	if err != nil {
+		Fail(c, http.StatusBadRequest, 40001, err.Error())
+		return
+	}
+	questionID, err := parseQuestionID(c)
+	if err != nil {
+		Fail(c, http.StatusBadRequest, 40001, err.Error())
+		return
+	}
+	ownerID := getOwnerIDFromContext(c)
+	review, err := h.reviewRepo.FindByIDAndOwnerID(reviewID, ownerID)
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "复盘不存在")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "查询复盘失败")
+		return
+	}
+	if review.Status != "completed" {
+		Fail(c, http.StatusBadRequest, 40001, "仅已完成的复盘允许生成参考答案")
+		return
+	}
+	question, err := h.questionRepo.FindByIDAndReviewIDAndOwnerID(questionID, reviewID, ownerID)
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "问题不存在")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "查询问题失败")
+		return
+	}
+	if question.ReferenceAnswer != nil {
+		citations, err := h.reviewRepo.FindCitationsByReviewIDAndOwnerID(reviewID, ownerID)
+		if err != nil {
+			Fail(c, http.StatusInternalServerError, 50000, "查询引用失败")
+			return
+		}
+		OK(c, buildReferenceAnswerDTO(question, referenceCitations(citations, questionID)))
+		return
+	}
+
+	agentRequest := agentReferenceAnswerRequest{
+		OwnerID: ownerID, ReviewID: reviewID, QuestionID: questionID,
+		Title: review.Title, Company: review.Company, Position: review.Position,
+		InterviewRound: review.InterviewRound, InterviewDate: formatDate(review.InterviewDate),
+		JDSummary: review.JDSummary, ResumeSummary: rawJSON(review.ResumeSummary),
+		Question: question.Question, Answer: question.Answer,
+	}
+	body, err := json.Marshal(agentRequest)
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "构造参考答案请求失败")
+		return
+	}
+	agentReq, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, agentServiceURL()+"/internal/interview-reviews/reference-answer", bytes.NewReader(body))
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "创建参考答案请求失败")
+		return
+	}
+	agentReq.Header.Set("Content-Type", "application/json")
+	agentReq.Header.Set("X-Internal-Service-Token", config.AgentServiceInternalToken)
+	resp, err := http.DefaultClient.Do(agentReq)
+	if err != nil {
+		Fail(c, http.StatusBadGateway, 50200, "Agent 服务不可用")
+		return
+	}
+	defer resp.Body.Close()
+	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if readErr != nil {
+		Fail(c, http.StatusBadGateway, 50200, "读取 Agent 响应失败")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		Fail(c, resp.StatusCode, agentStatusBizCode(resp.StatusCode), agentErrorMessage(responseBody, resp.Status))
+		return
+	}
+	var agentResult agentReferenceAnswerResponse
+	if err := json.Unmarshal(responseBody, &agentResult); err != nil {
+		Fail(c, http.StatusBadGateway, 50200, "Agent 响应格式错误")
+		return
+	}
+	generatedAt, err := parseReferenceGeneratedAt(agentResult, questionID)
+	if err != nil {
+		Fail(c, http.StatusBadGateway, 50200, err.Error())
+		return
+	}
+	citationInputs, err := referenceCitationInputs(agentResult.Citations, questionID)
+	if err != nil {
+		Fail(c, http.StatusBadGateway, 50200, err.Error())
+		return
+	}
+	saved, err := h.reviewRepo.SaveReferenceAnswer(ownerID, reviewID, questionID, agentResult.ReferenceAnswer, generatedAt, citationInputs)
+	if errors.Is(err, repository.ErrNotFound) {
+		Fail(c, http.StatusNotFound, 40400, "复盘或问题不存在")
+		return
+	}
+	if errors.Is(err, repository.ErrInterviewReviewInvalidState) {
+		Fail(c, http.StatusBadRequest, 40001, "仅已完成的复盘允许生成参考答案")
+		return
+	}
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, 50000, "保存参考答案失败")
+		return
+	}
+	OK(c, buildReferenceAnswerDTO(&saved.Question, saved.Citations))
+}
+
+func parseQuestionID(c *gin.Context) (uint64, error) {
+	id, err := strconv.ParseUint(c.Param("questionId"), 10, 64)
+	if err != nil || id == 0 {
+		return 0, errors.New("questionId 格式错误")
+	}
+	return id, nil
+}
+
+func parseReferenceGeneratedAt(result agentReferenceAnswerResponse, questionID uint64) (time.Time, error) {
+	if result.QuestionID != questionID || strings.TrimSpace(result.ReferenceAnswer) == "" || strings.TrimSpace(result.GeneratedAt) == "" {
+		return time.Time{}, errors.New("Agent 参考答案响应格式错误")
+	}
+	value, err := time.Parse(time.RFC3339, result.GeneratedAt)
+	if err != nil {
+		return time.Time{}, errors.New("Agent 参考答案时间格式错误")
+	}
+	return value.UTC(), nil
+}
+
+func referenceCitationInputs(citations []agentAnalyzeCitation, questionID uint64) ([]repository.InterviewReviewCitationInput, error) {
+	result := make([]repository.InterviewReviewCitationInput, 0, len(citations))
+	seen := make(map[string]struct{}, len(citations))
+	for _, citation := range citations {
+		if !validInterviewCitationType(citation.SourceType) || strings.TrimSpace(citation.SourceKey) == "" || strings.TrimSpace(citation.SourceTitle) == "" {
+			return nil, errors.New("Agent 参考答案引用不合法")
+		}
+		if _, exists := seen[citation.SourceKey]; exists {
+			return nil, errors.New("Agent 参考答案包含重复引用")
+		}
+		seen[citation.SourceKey] = struct{}{}
+		switch citation.SourceType {
+		case "answer":
+			if citation.SourceKey != fmt.Sprintf("answer:question:%d", questionID) || citation.SourceTitle != "本次回答" {
+				return nil, errors.New("本次回答引用不在 allowlist")
+			}
+		case "resume":
+			if citation.SourceKey != "resume:summary" || citation.SourceTitle != "本次简历" {
+				return nil, errors.New("本次简历引用不在 allowlist")
+			}
+		case "ai_general":
+			if citation.SourceKey != "ai_general" || citation.SourceTitle != "AI 通用建议" {
+				return nil, errors.New("通用建议引用不在 allowlist")
+			}
+		case "notion":
+			if !strings.HasPrefix(citation.SourceKey, "notion:") {
+				return nil, errors.New("Notion 引用 source key 不合法")
+			}
+		}
+		if citation.SourceType == "notion" && (citation.NotionPageID == nil || citation.SourceURL == nil || strings.TrimSpace(*citation.NotionPageID) == "" || strings.TrimSpace(*citation.SourceURL) == "") {
+			return nil, errors.New("Notion 引用缺少页面元数据")
+		}
+		var lastEditedAt *time.Time
+		if citation.SourceLastEditedAt != nil {
+			parsed, err := time.Parse(time.RFC3339, *citation.SourceLastEditedAt)
+			if err != nil {
+				return nil, errors.New("引用时间格式错误")
+			}
+			parsed = parsed.UTC()
+			lastEditedAt = &parsed
+		}
+		qid := questionID
+		result = append(result, repository.InterviewReviewCitationInput{
+			QuestionID: &qid, ScopeKey: fmt.Sprintf("question:%d:reference", questionID),
+			SourceType: citation.SourceType, SourceKey: citation.SourceKey, SourceTitle: citation.SourceTitle,
+			SourceURL: citation.SourceURL, NotionPageID: citation.NotionPageID, SourceLastEditedAt: lastEditedAt,
+			ContentHash: citation.ContentHash, RetrievedAt: time.Now().UTC(),
+		})
+	}
+	return result, nil
+}
+
+func referenceCitations(citations []model.InterviewReviewCitation, questionID uint64) []model.InterviewReviewCitation {
+	result := make([]model.InterviewReviewCitation, 0, len(citations))
+	for _, citation := range citations {
+		if citation.QuestionID != nil && *citation.QuestionID == questionID && citation.ScopeKey == fmt.Sprintf("question:%d:reference", questionID) {
+			result = append(result, citation)
+		}
+	}
+	return result
+}
+
+func buildReferenceAnswerDTO(question *model.InterviewReviewQuestion, citations []model.InterviewReviewCitation) interviewReferenceAnswerDTO {
+	items := make([]interviewReferenceAnswerCitationDTO, 0, len(citations))
+	for _, citation := range citations {
+		items = append(items, interviewReferenceAnswerCitationDTO{ID: citation.ID, SourceType: citation.SourceType, SourceTitle: citation.SourceTitle, SourceURL: citation.SourceURL})
+	}
+	generatedAt := ""
+	if question.ReferenceAnswerGeneratedAt != nil {
+		generatedAt = question.ReferenceAnswerGeneratedAt.UTC().Format(time.RFC3339)
+	}
+	return interviewReferenceAnswerDTO{QuestionID: question.ID, ReferenceAnswer: valueOrEmpty(question.ReferenceAnswer), GeneratedAt: generatedAt, Citations: items}
+}
+
+func valueOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func (h *InterviewReviewHandler) startAnalysis(c *gin.Context, retry bool) {
@@ -507,7 +755,11 @@ func (h *InterviewReviewHandler) SaveDraft(c *gin.Context) {
 func (h *InterviewReviewHandler) toDTO(c *gin.Context, review *model.InterviewReview, questions []model.InterviewReviewQuestion, citations []model.InterviewReviewCitation) interviewReviewDTO {
 	questionDTOs := make([]interviewReviewQuestionDTO, len(questions))
 	for i, question := range questions {
-		questionDTOs[i] = interviewReviewQuestionDTO{ID: question.ID, SortOrder: question.SortOrder, Question: question.Question, Answer: question.Answer, Analysis: rawJSON(question.AnalysisPayload)}
+		questionDTOs[i] = interviewReviewQuestionDTO{
+			ID: question.ID, SortOrder: question.SortOrder, Question: question.Question, Answer: question.Answer,
+			Analysis: rawJSON(question.AnalysisPayload), ReferenceAnswer: question.ReferenceAnswer,
+			ReferenceAnswerGeneratedAt: formatDateTime(question.ReferenceAnswerGeneratedAt),
+		}
 	}
 	citationDTOs := make([]interviewReviewCitationDTO, len(citations))
 	for i, citation := range citations {
@@ -578,23 +830,32 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 		expectedQuestionIDs[question.ID] = false
 	}
 	analyses := make([]repository.InterviewReviewQuestionAnalysis, len(result.Questions))
+	citationOwners := make(map[string][]uint64)
 	for i, question := range result.Questions {
 		if _, exists := expectedQuestionIDs[question.QuestionID]; !exists || expectedQuestionIDs[question.QuestionID] || !json.Valid(question.Analysis) {
 			_ = h.reviewRepo.FailAnalysis(ownerID, review.ID, "Agent 问题分析不完整")
 			return
 		}
 		expectedQuestionIDs[question.QuestionID] = true
+		var analysisPayload struct {
+			EvidenceCitationKeys []string `json:"evidenceCitationKeys"`
+		}
+		if err := json.Unmarshal(question.Analysis, &analysisPayload); err != nil {
+			_ = h.reviewRepo.FailAnalysis(ownerID, review.ID, "Agent 引用索引格式错误")
+			return
+		}
+		for _, sourceKey := range analysisPayload.EvidenceCitationKeys {
+			if !containsUint64(citationOwners[sourceKey], question.QuestionID) {
+				citationOwners[sourceKey] = append(citationOwners[sourceKey], question.QuestionID)
+			}
+		}
 		analyses[i] = repository.InterviewReviewQuestionAnalysis{QuestionID: question.QuestionID, Payload: question.Analysis}
 	}
-	citations := make([]repository.InterviewReviewCitationInput, len(result.Citations))
-	for i, citation := range result.Citations {
+	citations := make([]repository.InterviewReviewCitationInput, 0, len(result.Citations))
+	for _, citation := range result.Citations {
 		if !validInterviewCitationType(citation.SourceType) || strings.TrimSpace(citation.SourceKey) == "" || strings.TrimSpace(citation.SourceTitle) == "" {
 			_ = h.reviewRepo.FailAnalysis(ownerID, review.ID, "Agent 引用不合法")
 			return
-		}
-		var questionID *uint64
-		if strings.HasPrefix(citation.SourceKey, "answer:question:") {
-			questionID = questionIDForSource(questions, citation.SourceKey)
 		}
 		var sourceLastEditedAt *time.Time
 		if citation.SourceLastEditedAt != nil {
@@ -602,9 +863,25 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 				sourceLastEditedAt = &parsed
 			}
 		}
-		citations[i] = repository.InterviewReviewCitationInput{
-			QuestionID: questionID, ScopeKey: scopeKeyForCitation(questionID), SourceType: citation.SourceType, SourceKey: citation.SourceKey, SourceTitle: citation.SourceTitle,
-			SourceURL: citation.SourceURL, NotionPageID: citation.NotionPageID, SourceLastEditedAt: sourceLastEditedAt, ContentHash: citation.ContentHash, RetrievedAt: time.Now().UTC(),
+		owners := citationOwners[citation.SourceKey]
+		if len(owners) == 0 && strings.HasPrefix(citation.SourceKey, "answer:question:") {
+			if questionID := questionIDForSource(questions, citation.SourceKey); questionID != nil {
+				owners = []uint64{*questionID}
+			}
+		}
+		if len(owners) == 0 {
+			citations = append(citations, repository.InterviewReviewCitationInput{
+				QuestionID: nil, ScopeKey: scopeKeyForCitation(nil), SourceType: citation.SourceType, SourceKey: citation.SourceKey, SourceTitle: citation.SourceTitle,
+				SourceURL: citation.SourceURL, NotionPageID: citation.NotionPageID, SourceLastEditedAt: sourceLastEditedAt, ContentHash: citation.ContentHash, RetrievedAt: time.Now().UTC(),
+			})
+			continue
+		}
+		for _, owner := range owners {
+			questionID := owner
+			citations = append(citations, repository.InterviewReviewCitationInput{
+				QuestionID: &questionID, ScopeKey: scopeKeyForCitation(&questionID), SourceType: citation.SourceType, SourceKey: citation.SourceKey, SourceTitle: citation.SourceTitle,
+				SourceURL: citation.SourceURL, NotionPageID: citation.NotionPageID, SourceLastEditedAt: sourceLastEditedAt, ContentHash: citation.ContentHash, RetrievedAt: time.Now().UTC(),
+			})
 		}
 	}
 	var snapshot *time.Time
@@ -641,6 +918,15 @@ func questionIDForSource(questions []model.InterviewReviewQuestion, sourceKey st
 		}
 	}
 	return nil
+}
+
+func containsUint64(values []uint64, target uint64) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func scopeKeyForCitation(questionID *uint64) string {

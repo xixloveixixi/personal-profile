@@ -18,6 +18,8 @@ from app.models.interview_analysis import (
     InterviewAnalyzeRequest,
     InterviewAnalyzeResponse,
     InterviewAnalyzeQuestionResult,
+    InterviewReferenceAnswerRequest,
+    InterviewReferenceAnswerResponse,
     InterviewQuestionAnalysisPayload,
     InterviewReportBullet,
     InterviewReportPayload,
@@ -32,6 +34,7 @@ from app.services.notion_retrieval import (
 
 
 ANALYSIS_VERSION = "interview-review-v1"
+REFERENCE_ANSWER_VERSION = "interview-reference-answer-v1"
 
 
 def _default_retriever() -> FixtureNotionRetriever:
@@ -181,4 +184,60 @@ def analyze_interview_review(
         questions=question_results,
         citations=list(all_citations.values()),
         suggestions=[],
+    )
+
+
+def _reference_answer_text(request: InterviewReferenceAnswerRequest, *, has_notion_evidence: bool) -> str:
+    evidence_note = (
+        "如需补充个人项目或实习细节，只能引用已确认的本次材料或私有经历依据。"
+        if has_notion_evidence or request.resume_summary is not None
+        else "当前没有足够的个人经历依据，个人项目、职责和结果应明确标记为待补充。"
+    )
+    return (
+        f"针对“{request.question}”，可以按以下顺序组织回答：\n"
+        "1. 先说明问题背景、约束和需要解决的核心矛盾。\n"
+        f"2. 保留本次回答中已经确认的内容：{request.answer.strip()}\n"
+        "3. 说明方案选择、关键技术细节、边界条件，以及为什么这样取舍。\n"
+        "4. 补充验证方式、失败场景和后续改进，避免只描述结论。\n"
+        f"{evidence_note}"
+    )
+
+
+def generate_reference_answer(
+    request: InterviewReferenceAnswerRequest,
+    *,
+    retriever: Optional[NotionRetriever] = None,
+) -> InterviewReferenceAnswerResponse:
+    settings = get_settings()
+    retriever = retriever or _default_retriever()
+    retrieval = retriever.search(
+        owner_id=request.owner_id,
+        notion_database_id=settings.notion_interview_knowledge_database_id,
+        query=f"{request.question} {request.answer} {request.position} {request.jd_summary or ''}",
+        top_k=3,
+    )
+    answer_key = f"answer:question:{request.question_id}"
+    resume_keys = ("resume:summary",) if request.resume_summary is not None else ()
+    allowlist = CitationAllowlist.from_context(
+        answer_source_keys=(answer_key,),
+        resume_source_keys=resume_keys,
+        notion_hits=retrieval.hits,
+        include_ai_general=retrieval.status != "hit",
+    )
+    source_keys = [answer_key]
+    if request.resume_summary is not None:
+        source_keys.append("resume:summary")
+    source_keys.extend(hit.source_key for hit in retrieval.hits)
+    if retrieval.status != "hit":
+        source_keys.append("ai_general")
+    validated = allowlist.validate(source_keys)
+    if validated.rejected:
+        raise ValueError("reference answer contains an invalid citation key")
+
+    return InterviewReferenceAnswerResponse(
+        runId=f"{REFERENCE_ANSWER_VERSION}-{request.review_id}-{request.question_id}-{uuid4().hex}",
+        questionId=request.question_id,
+        referenceAnswer=_reference_answer_text(request, has_notion_evidence=bool(retrieval.hits)),
+        generatedAt=datetime.now(timezone.utc).isoformat(),
+        citations=[InterviewAnalysisCitation.model_validate(source.to_dict()) for source in validated.accepted],
     )

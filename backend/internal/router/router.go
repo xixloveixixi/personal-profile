@@ -187,4 +187,5 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.PUT("/learning/interview-reviews/:id/draft", interviewReviewHandler.SaveDraft)
 	privateGroup.POST("/learning/interview-reviews/:id/analyze", interviewReviewHandler.Analyze)
 	privateGroup.POST("/learning/interview-reviews/:id/retry", interviewReviewHandler.Retry)
+	privateGroup.POST("/learning/interview-reviews/:id/questions/:questionId/reference-answer", interviewReviewHandler.ReferenceAnswer)
 }
