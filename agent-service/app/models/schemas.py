@@ -56,3 +56,21 @@ class ChatHistoryResponse(BaseModel):
     messages: List[Message]
     hasMore: bool
     nextBeforeId: Optional[int] = None
+
+
+class InterviewQuestion(BaseModel):
+    question: str
+    answer: str
+    sortOrder: int
+
+
+class InterviewResumeSummary(BaseModel):
+    skills: List[str] = []
+    experiences: List[dict] = []
+    projects: List[dict] = []
+
+
+class InterviewParseResponse(BaseModel):
+    questions: List[InterviewQuestion]
+    jdSummary: Optional[str] = None
+    resumeSummary: Optional[InterviewResumeSummary] = None

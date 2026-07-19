@@ -15,8 +15,10 @@ from xml.etree import ElementTree
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from pypdf import PdfReader
+
 MAX_FILE_SIZE = 10 * 1024 * 1024
-SUPPORTED_EXTENSIONS = {".txt", ".md", ".docx"}
+SUPPORTED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf"}
 TEXT_MIME_TYPES = {
     "",
     "application/octet-stream",
@@ -28,6 +30,7 @@ DOCX_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/zip",
 }
+PDF_MIME_TYPES = {"", "application/pdf"}
 
 
 class InterviewParserError(ValueError):
@@ -37,7 +40,7 @@ class InterviewParserError(ValueError):
 def _extension(filename: str) -> str:
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
-        raise InterviewParserError("仅支持 .docx、.md、.txt 文件")
+        raise InterviewParserError("仅支持 .docx、.md、.txt、.pdf 文件")
     return suffix
 
 
@@ -46,6 +49,9 @@ def _validate_mime(extension: str, content_type: Optional[str]) -> None:
     if extension == ".docx":
         if mime not in {"", *DOCX_MIME_TYPES}:
             raise InterviewParserError("文件 MIME 类型与 .docx 扩展名不匹配")
+    elif extension == ".pdf":
+        if mime not in PDF_MIME_TYPES:
+            raise InterviewParserError("文件 MIME 类型与 .pdf 扩展名不匹配")
     elif mime not in TEXT_MIME_TYPES:
         raise InterviewParserError("文本文件 MIME 类型不受支持")
 
@@ -60,6 +66,11 @@ def _validate_signature(extension: str, data: bytes) -> None:
                     raise InterviewParserError(".docx 文件结构无效")
         except zipfile.BadZipFile as exc:
             raise InterviewParserError(".docx 文件结构无效") from exc
+        return
+
+    if extension == ".pdf":
+        if not data.startswith(b"%PDF-"):
+            raise InterviewParserError(".pdf 文件签名无效")
         return
 
     if b"\x00" in data:
@@ -88,6 +99,17 @@ def _read_text(data: bytes) -> str:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise InterviewParserError("文本文件必须使用 UTF-8 编码") from exc
+
+
+def _read_pdf(data: bytes) -> str:
+    try:
+        reader = PdfReader(BytesIO(data))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+    except Exception as exc:
+        raise InterviewParserError(".pdf 文件无法解析") from exc
+    if not text:
+        raise InterviewParserError("PDF 未检测到可复制文字，暂不支持扫描 PDF/OCR")
+    return text
 
 
 def _clean_line(line: str) -> str:
@@ -252,14 +274,43 @@ def parse_interview_material(
 ) -> dict[str, Any]:
     """Validate and parse one uploaded interview material in memory."""
 
+    text = extract_material_text(data, filename, content_type)
+    questions = _parse_questions(text)
+    return {"questions": questions, "jdSummary": None, "resumeSummary": None}
+
+
+def extract_material_text(
+    data: bytes,
+    filename: str,
+    content_type: Optional[str] = None,
+) -> str:
+    """Validate an upload and return text without persisting the source."""
+
     if len(data) > MAX_FILE_SIZE:
         raise InterviewParserError("单个文件不能超过 10 MB")
     extension = _extension(filename)
     _validate_mime(extension, content_type)
     _validate_signature(extension, data)
-    text = _read_docx(data) if extension == ".docx" else _read_text(data)
-    questions = _parse_questions(text)
-    return {"questions": questions, "jdSummary": None, "resumeSummary": None}
+    if extension == ".docx":
+        return _read_docx(data)
+    if extension == ".pdf":
+        return _read_pdf(data)
+    return _read_text(data)
+
+
+def summarize_resume_material(
+    data: bytes,
+    filename: str,
+    content_type: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build a small user-editable summary and discard the source text."""
+
+    text = extract_material_text(data, filename, content_type)
+    skills: list[str] = []
+    match = re.search(r"(?:skills|technical skills|技能|技术栈)\s*[:：]\s*([^\n]+)", text, re.IGNORECASE)
+    if match:
+        skills = [item.strip() for item in re.split(r"[,，、|/]+", match.group(1)) if item.strip()][:30]
+    return {"skills": skills, "experiences": [], "projects": []}
 
 
 @contextmanager

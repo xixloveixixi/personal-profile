@@ -1871,8 +1871,8 @@
 - **请求字段**：
   | 字段 | 类型 | 必填 | 说明 |
   | --- | --- | --- | --- |
-  | qaDocument | file | 是 | `.docx/.md/.txt`，最大 10 MB |
-  | resumeDocument | file | 否 | `.docx/.md/.txt`，最大 10 MB |
+  | qaDocument | file | 是 | `.pdf/.docx/.md/.txt`，最大 10 MB；PDF 仅支持可复制文字 |
+  | resumeDocument | file | 否 | `.pdf/.docx/.md/.txt`，最大 10 MB；PDF 仅支持可复制文字 |
   | jdText | string | 否 | 最大 50,000 字，仅用于生成 `jdSummary`，原文不落库 |
 - **成功响应 data**：
   ```json
@@ -1887,7 +1887,7 @@
   }
   ```
 - **状态语义**：进入时改为 `parsing`；成功为 `ready`；失败为 `failed` + `failureStage=parse`。无论成功、失败或超时，临时文件都必须删除。
-- **错误码**：`40001`（格式、大小、MIME/签名、空文档、无有效问答）；`40100` / `40300` / `40400` / `50000`。
+- **错误码**：`40001`（格式、大小、MIME/签名、PDF 无可提取文字、空文档、无有效问答）；`40100` / `40300` / `40400` / `50000`。
 - **备注**：解析失败无法调用 retry 恢复，用户必须重新调用本接口上传文件。
 
 ### PUT /api/private/learning/interview-reviews/:id/draft

@@ -130,6 +130,11 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 		knowledgeSyncRepo,
 	)
 
+	// Stage 13 面试复盘草稿与材料解析
+	interviewReviewRepo := repository.NewInterviewReviewRepo(db)
+	interviewReviewQuestionRepo := repository.NewInterviewReviewQuestionRepo(db)
+	interviewReviewHandler := handler.NewInterviewReviewHandler(interviewReviewRepo, interviewReviewQuestionRepo)
+
 	privateGroup := api.Group("/private")
 	privateGroup.Use(middleware.Auth(), middleware.RequireOwnerRole())
 	privateGroup.GET("/learning/profile", learningProfileHandler.GetLearningProfile)
@@ -174,4 +179,12 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.POST("/learning/knowledge/suggestions", knowledgeGraphHandler.CreateSuggestion)
 	privateGroup.POST("/learning/knowledge/suggestions/:id/accept", knowledgeGraphHandler.AcceptSuggestion)
 	privateGroup.POST("/learning/knowledge/suggestions/:id/reject", knowledgeGraphHandler.RejectSuggestion)
+
+	privateGroup.GET("/learning/interview-reviews", interviewReviewHandler.List)
+	privateGroup.POST("/learning/interview-reviews", interviewReviewHandler.Create)
+	privateGroup.GET("/learning/interview-reviews/:id", interviewReviewHandler.Get)
+	privateGroup.POST("/learning/interview-reviews/:id/materials/parse", interviewReviewHandler.ParseMaterials)
+	privateGroup.PUT("/learning/interview-reviews/:id/draft", interviewReviewHandler.SaveDraft)
+	privateGroup.POST("/learning/interview-reviews/:id/analyze", interviewReviewHandler.Analyze)
+	privateGroup.POST("/learning/interview-reviews/:id/retry", interviewReviewHandler.Retry)
 }

@@ -20,6 +20,147 @@ export interface LearningGoal {
   status: string
 }
 
+export type InterviewReviewStatus =
+  | 'draft'
+  | 'parsing'
+  | 'ready'
+  | 'analyzing'
+  | 'completed'
+  | 'failed'
+
+export interface InterviewReviewQuestion {
+  id?: number
+  sortOrder: number
+  question: string
+  answer: string
+}
+
+export interface InterviewResumeSummary {
+  targetRole?: string
+  skills: string[]
+  experiences: Array<Record<string, unknown>>
+  projects: Array<Record<string, unknown>>
+}
+
+export interface InterviewReviewListItem {
+  id: number
+  title: string
+  company: string
+  position: string
+  interviewRound: string
+  interviewDate: string | null
+  status: InterviewReviewStatus | string
+  knowledgeStatus: string
+  questionCount: number
+  pendingActionCount: number
+  updatedAt: string
+}
+
+export interface InterviewReviewListResponse {
+  items: InterviewReviewListItem[]
+  page: number
+  pageSize: number
+  total: number
+}
+
+export interface InterviewReviewDraft {
+  id: number
+  title: string
+  company: string
+  position: string
+  interviewRound: string
+  interviewDate: string | null
+  status: InterviewReviewStatus | string
+  failureStage: string | null
+  failureMessage: string | null
+  jdSummary: string | null
+  resumeSummary: InterviewResumeSummary | null
+  questions: InterviewReviewQuestion[]
+  updatedAt?: string
+}
+
+export interface InterviewReviewParseResponse {
+  id: number
+  status: 'ready' | 'failed' | string
+  jdSummary: string | null
+  resumeSummary: InterviewResumeSummary | null
+  questions: InterviewReviewQuestion[]
+}
+
+export interface InterviewReviewMetadataPayload {
+  title: string
+  company?: string
+  position?: string
+  interviewRound?: string
+  interviewDate?: string | null
+}
+
+export interface InterviewReviewDraftPayload extends InterviewReviewMetadataPayload {
+  jdSummary?: string | null
+  resumeSummary?: InterviewResumeSummary | null
+  questions: InterviewReviewQuestion[]
+}
+
+export function listInterviewReviews(params: {
+  page?: number
+  pageSize?: number
+  status?: string
+  keyword?: string
+} = {}): Promise<InterviewReviewListResponse> {
+  const query = new URLSearchParams()
+  if (params.page) query.set('page', String(params.page))
+  if (params.pageSize) query.set('pageSize', String(params.pageSize))
+  if (params.status) query.set('status', params.status)
+  if (params.keyword) query.set('keyword', params.keyword)
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  return adminFetch<InterviewReviewListResponse>(
+    `/api/private/learning/interview-reviews${suffix}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function createInterviewReview(
+  payload: InterviewReviewMetadataPayload,
+): Promise<InterviewReviewDraft> {
+  return adminFetch<InterviewReviewDraft>('/api/private/learning/interview-reviews', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getInterviewReview(id: number): Promise<InterviewReviewDraft> {
+  return adminFetch<InterviewReviewDraft>(
+    `/api/private/learning/interview-reviews/${id}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function parseInterviewReviewMaterials(
+  id: number,
+  qaDocument: File,
+  resumeDocument?: File,
+  jdText?: string,
+): Promise<InterviewReviewParseResponse> {
+  const formData = new FormData()
+  formData.append('qaDocument', qaDocument)
+  if (resumeDocument) formData.append('resumeDocument', resumeDocument)
+  if (jdText?.trim()) formData.append('jdText', jdText.trim())
+  return adminFetch<InterviewReviewParseResponse>(
+    `/api/private/learning/interview-reviews/${id}/materials/parse`,
+    { method: 'POST', body: formData },
+  )
+}
+
+export function updateInterviewReviewDraft(
+  id: number,
+  payload: InterviewReviewDraftPayload,
+): Promise<InterviewReviewDraft> {
+  return adminFetch<InterviewReviewDraft>(
+    `/api/private/learning/interview-reviews/${id}/draft`,
+    { method: 'PUT', body: JSON.stringify(payload) },
+  )
+}
+
 export function getLearningProfile(): Promise<LearningProfile> {
   return adminFetch<LearningProfile>('/api/private/learning/profile', {
     cache: 'no-store',

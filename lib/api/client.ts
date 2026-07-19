@@ -24,12 +24,17 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const url = `${API_BASE}${path}`
 
+  const headers = new Headers(init?.headers)
+  if (
+    !(typeof FormData !== 'undefined' && init?.body instanceof FormData) &&
+    !headers.has('Content-Type')
+  ) {
+    headers.set('Content-Type', 'application/json')
+  }
+
   const response = await fetch(url, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    headers,
   })
 
   const json: ApiResponse<T> = await response.json()

@@ -11,6 +11,10 @@ func OK(c *gin.Context, data any) {
 	response.OK(c, data)
 }
 
+func Accepted(c *gin.Context, data any) {
+	response.Accepted(c, data)
+}
+
 // Fail 返回错误响应（代理 response 包）。
 func Fail(c *gin.Context, httpCode int, bizCode int, message string) {
 	response.Fail(c, httpCode, bizCode, message)

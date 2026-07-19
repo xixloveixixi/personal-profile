@@ -30,6 +30,16 @@ func OK(c *gin.Context, data any) {
 	})
 }
 
+// Accepted returns a successful asynchronous-operation response.
+func Accepted(c *gin.Context, data any) {
+	c.JSON(202, Body{
+		Code:    0,
+		Message: "ok",
+		Data:    data,
+		TraceID: traceID(c),
+	})
+}
+
 // Fail 返回错误响应。
 func Fail(c *gin.Context, httpCode int, bizCode int, message string) {
 	c.JSON(httpCode, Body{

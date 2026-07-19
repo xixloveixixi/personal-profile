@@ -2958,3 +2958,129 @@
 
 ### 耗时 / 预估
 - 本闭环完成；MySQL 真库 migration 验收待后续服务启动时补齐。
+
+## 2026-07-17（Stage 13 Day 4）
+
+### 今日目标
+- 完成 Go 复盘草稿 API、Agent 内部材料解析端点和前端新建/校正流程，跑通 parse 小闭环。
+
+### 今日完成
+- 按 `git-worktree-flow` 创建并保留 `feature/stage13-api` / `feature/stage13-ui` 两个隔离 worktree；多轮 subagent 启动均未产生可用代码，主 agent 接管同一文件边界完成实现，未覆盖其他 worktree 改动。
+- Go 后端新增复盘列表分页/关键词过滤、详情、metadata 草稿创建、multipart 材料解析、校正草稿保存路由；所有查询和写入均按 owner 隔离，草稿问题替换保持事务语义。
+- Python Agent 新增内部 `POST /internal/interview-reviews/parse`，要求 `X-Internal-Service-Token`，复用 `.pdf` / `.docx` / `.md` / `.txt` 校验与解析器；PDF 使用锁定版本 `pypdf==5.9.0` 提取可复制文字，原始文件不落库，返回结构化问答、JD 摘要和最小简历摘要。
+- 前端新增复盘列表页和新建/校正页：上传问答/简历、编辑问答、增删、上下移动、保存草稿；`apiFetch` 对 `FormData` 不再错误设置 JSON `Content-Type`。
+- 前端问答和简历文件选择器均接受 `.pdf`；扫描型 PDF 无文字层时明确拒绝，不引入 OCR。
+- `0007_interview_review.sql` 已在本机 MySQL 执行两次；临时 owner 复盘数据已清理。
+
+### 验收结果
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...` 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go build ./...` 通过。
+- `PYTHONPYCACHEPREFIX=/tmp/personal-profile-pycache python3 -m py_compile ...` 通过；解析器 unittest 12/12 通过，覆盖文字 PDF、MIME/签名、损坏 PDF、无文字层和超大文件。
+- `npm run type-check`、`npm run build`、`npm run harness:check` 通过；build 仅有既有 ESLint/metadata warning。
+- 真实 curl 通过：未登录 401、owner 登录、创建 draft、multipart 解析、详情读取、校正保存、列表分页和问题计数；错误 internal token 返回 401。
+- 普通可复制文字 PDF 真实上传通过：Go `8080` + Agent `8002` 返回 `status=ready`，问答 1 组、简历技能 `Go/MySQL/React`、JD 摘要和详情均正确；扫描型 PDF/伪造签名/超大文件边界由 parser tests 通过。
+- 发现并修复列表 questionCount 将软删除旧问题计入的问题；修复后真实列表计数正确。
+
+### 当前阻塞
+- 无代码阻塞。in-app Browser 到本机 API 的登录跳转仍未完成，浏览器上传/校正需用户在本地浏览器确认；analyze、Notion 检索、报告和建议联动尚未开始。
+
+### 关键决策
+- Agent 内部 token 使用 `AGENT_INTERNAL_SERVICE_TOKEN`，开发默认值为 `dev-internal-token`；本次临时联调因 8000 端口被占用使用 `AGENT_SERVICE_URL=http://127.0.0.1:8002`，未写入持久配置。
+- PDF 第一版锁定 `pypdf==5.9.0`；只提取文字层，不保存源 PDF、不保存完整简历文本、不做 OCR。
+- 复盘草稿阶段只持久化结构化摘要和问答，不持久化原始文件或完整简历全文。
+- Gate C 的确认沿用用户此前的明确确认；不修改 Stage 13 Gate C 勾选状态。
+
+### 明日第一步
+- 等用户确认本闭环产出物后，启动 Stage 13 Day 5：Notion 私有检索与 citation allowlist。
+
+### 耗时 / 预估
+- Day 4 parse + 草稿校正闭环完成；浏览器人工验收待用户确认。
+
+## 2026-07-19（Stage 13 Day 5）
+
+### 今日目标
+- 为面试复盘准备 Notion 私有 RAG 检索边界和 citation allowlist，先用本地 fixture 完成可测试小闭环。
+
+### 今日完成
+- 用户确认 Stage 13 Day 5 Gate C 已学习 Notion API 分页/`last_edited_time`、向量索引分区、citation allowlist 和私有/公开检索隔离；不代勾 `stage-plan.md` 中的 Gate C。
+- 新增 `agent-service/app/services/notion_retrieval.py`：
+  - 定义可替换的 `NotionRetriever` protocol 和统一 `hit` / `no_match` / `unavailable` 结果。
+  - fixture 检索严格同时过滤 `owner_id` 与 `notion_database_id`。
+  - 返回页面级标题、URL、`last_edited_time`、`content_hash`、chunk 和稳定 `notion:<page_id>:<chunk_index>` source key。
+  - 本轮使用确定性词项检索模拟 RAG，不依赖 Notion、Supabase、网络或新增运行时依赖；后续真实向量 provider 可替换同一接口。
+- 新增 `agent-service/app/services/citation_allowlist.py`：
+  - source type 固定为 `answer` / `resume` / `notion` / `ai_general`。
+  - answer、resume、ai_general 的标题和 URL 由服务端固定；Notion 页面 metadata 只从检索结果构造。
+  - 模型仅能提交已存在的 source key；伪造 key、携带自定义标题/URL 的 payload、空 key、重复 key 和非法类型均返回明确 rejection。
+- 新增检索和引用单元测试，未修改 Day 4 的 Go handler、前端页面和接口契约。
+
+### 验收结果
+- `.venv/bin/python -m unittest discover -s tests`：21/21 通过。
+- `PYTHONPYCACHEPREFIX=/tmp/personal-profile-pycache .venv/bin/python -m py_compile ...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go build ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run harness:check`：通过，Gate C/E/F 未代勾，仅有既有未完成 warning。
+
+### 当前阻塞
+- 无代码阻塞。真实 Notion/Supabase 索引同步、embedding/RPC provider、analyze 报告持久化和浏览器引用展示尚未开始，留给后续闭环。
+
+### 关键决策
+- Day 5 先冻结可替换私有 RAG provider 和 citation 安全边界；本地 fixture 只用于离线验证，不冒充真实 Notion 命中。
+- citation 校验只接受服务端 allowlist 中的 key，不信任模型生成的页面标题、URL 或 source key metadata。
+- 两个隔离 worktree 的 subagent 均未产生可用代码；主 agent 在已确认的、不重叠文件范围内接管实现，未覆盖 Day 4 改动。
+
+### 下一步
+- 等用户确认本闭环产出物后，启动 Stage 13 Day 6：把私有 RAG 和 citation allowlist 接入 analyze 状态机、报告持久化和 retry。
+
+### Gate 状态
+- [x] 私有 RAG provider 的 owner/database 隔离、命中排序、无命中和不可用 fixture 已测试。
+- [x] citation allowlist 的四类来源、非法引用拒绝和服务端 metadata 覆盖已测试。
+- [ ] 真实 Notion 页面检索、引用展示、分析报告和建议联动留待后续 Gate E 闭环。
+
+## 2026-07-19（Stage 13 Day 6）
+
+### 今日目标
+- 将 Day 5 私有 RAG/citation 边界接入异步面试复盘分析，完成报告、逐题分析、引用持久化和失败重试。
+
+### 今日完成
+- 用户确认 Day 6 设计、异步状态机/幂等 analyze/stale task 恢复学习项，并要求使用 subagent；已按 `git-worktree-flow` 创建 Go repository 与 Python Agent 隔离 worktree。两个 worker 未产生可用补丁，主 agent 在不重叠文件范围内完成 review 后接管集成。
+- Python Agent：
+  - 新增严格 Pydantic analyze request/response schema，禁止未知字段和数值评分字段。
+  - 新增 analyze endpoint，复用 Day 5 私有 RAG fixture 与 citation allowlist，输出 `runId`、知识状态、整体报告、逐题分析、引用和空建议列表。
+  - Notion 命中、无命中和 unavailable 均显式降级；本轮不调用真实外部 LLM/Notion/Supabase，保持离线可复现。
+- Go API：
+  - 新增 `POST /api/private/learning/interview-reviews/:id/analyze` 和 `/retry`。
+  - `ready -> analyzing -> completed`，分析失败进入 `failed/analysis`；重复 analyzing 请求幂等，超过 10 分钟的 stale analyzing 会转为可重试失败。
+  - Agent 调用在后台 goroutine 中执行并设置 2 分钟超时，不使用已返回请求的 context。
+  - 报告写入 `report_payload`，逐题分析写入 `analysis_payload`，引用按 owner/review 事务化软删除重写；详情接口返回报告、逐题分析和页面级引用。
+  - retry 仅允许 `failed/analysis`，completed 复盘明确拒绝 retry。
+
+### 验收结果
+- `.venv/bin/python -m unittest discover -s tests`：26/26 通过。
+- `PYTHONPYCACHEPREFIX=/tmp/personal-profile-pycache .venv/bin/python -m py_compile ...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go build ./...`：通过。
+- 临时 Agent `:8003` 健康检查返回 200，analyze endpoint 返回 `knowledgeStatus=fresh`、`analysisVersion=interview-review-v1` 和 allowlisted Notion citations。
+- 临时 Go `:8081` + Agent `:8003` 真实联调通过：
+  - 创建并校正临时复盘为 `ready`；
+  - analyze 返回 HTTP 202 和 `status=analyzing`；
+  - MySQL 最终状态为 `completed`，`report_payload`、逐题 `analysis_payload` 和 4 条引用均已落库；
+  - GET 详情返回报告、逐题分析和 Notion 页面标题/URL；
+  - completed 状态 retry 返回 40001。
+- `npm run type-check`、`npm run build`、`npm run harness:check`：通过；build 仅有项目原有 ESLint/metadata warning，Harness 仅保留 Gate C/E/F 未代勾 warning。
+
+### 当前阻塞
+- 无代码阻塞。真实 Notion/Supabase embedding/RPC、完整 LLM 分析、pending weakness/plan_update、报告双栏页面和 reference-answer 留待后续 Day 7/8。
+
+### 关键决策
+- Day 6 先使用确定性 Agent 分析 adapter 完成状态机和持久化闭环；它严格消费私有检索结果与 allowlist，不把 fixture 命中冒充真实 Notion 同步。
+- Go 在后台任务启动前复制结构化 review 数据，并为 Agent 调用设置独立超时；避免 202 响应后 request context 结束导致后台任务被取消。
+
+### 下一步
+- 等用户确认本闭环产出物后，进入 Stage 13 Day 7：报告双栏 UI、来源展示和按需 reference-answer。
+
+### Gate 状态
+- [x] analyze 异步状态机、幂等、stale 恢复和 analysis retry 已实现并通过真实联调。
+- [x] report/question analysis/citation 已按 owner/review 事务化持久化并通过详情接口验收。
+- [ ] LLM 真实分析、reference-answer、pending 建议和浏览器报告页留待后续 Gate E。

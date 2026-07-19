@@ -25,9 +25,13 @@ class Settings(BaseSettings):
     # Service
     service_host: str = "0.0.0.0"
     service_port: int = 8000
+    internal_service_token: str = "dev-internal-token"
 
     # Go Backend (for tool calls)
     backend_url: str = "http://localhost:8080"
+
+    # Stage 13 private Notion index. The fixture value keeps local analyze tests offline.
+    notion_interview_knowledge_database_id: str = "fixture-private"
 
     # CORS
     cors_allowed_origins: List[str] = Field(
