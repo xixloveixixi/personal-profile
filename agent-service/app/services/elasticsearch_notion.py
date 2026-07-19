@@ -28,17 +28,14 @@ class ElasticsearchTransport(Protocol):
 class HttpxElasticsearchTransport:
     """Minimal Elasticsearch HTTP transport using an injected httpx client."""
 
-    def __init__(self, *, base_url: str, api_key: str, client: httpx.Client | None = None):
+    def __init__(self, *, base_url: str, api_key: str = "", client: httpx.Client | None = None):
         if not base_url.strip():
             raise ValueError("Elasticsearch base_url must not be empty")
-        if not api_key.strip():
-            raise ValueError("Elasticsearch api_key must not be empty")
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.Client()
-        self._headers = {
-            "Authorization": f"ApiKey {api_key}",
-            "Content-Type": "application/json",
-        }
+        self._headers = {"Content-Type": "application/json"}
+        if api_key.strip():
+            self._headers["Authorization"] = f"ApiKey {api_key}"
 
     def search(
         self,

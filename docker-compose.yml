@@ -21,6 +21,30 @@ services:
     networks:
       - app-network
 
+  elasticsearch:
+    profiles: ["es"]
+    build:
+      context: ./elasticsearch
+      dockerfile: Dockerfile
+    image: personal-profile-elasticsearch:8.15.3-ik
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.security.enrollment.enabled: "false"
+      bootstrap.memory_lock: "true"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks:
+      - app-network
+
   backend:
     build:
       context: ./backend
@@ -47,6 +71,12 @@ services:
       AGENT_DB_DSN: "mysql+pymysql://pp_app:pp_dev_pwd@mysql:3306/personal_profile?charset=utf8mb4"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
       GO_BACKEND_URL: http://backend:8080
+      NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID: ${NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID:-fixture-private}
+      NOTION_TOKEN: ${NOTION_TOKEN:-}
+      ELASTICSEARCH_ENABLED: ${ELASTICSEARCH_ENABLED:-false}
+      ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
+      ELASTICSEARCH_INDEX_ALIAS: ${ELASTICSEARCH_INDEX_ALIAS:-private_notion_chunks_current}
     depends_on:
       mysql:
         condition: service_healthy
@@ -74,6 +104,7 @@ services:
 
 volumes:
   mysql_data:
+  elasticsearch_data:
 
 networks:
   app-network:

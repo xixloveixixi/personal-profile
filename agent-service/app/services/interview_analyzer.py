@@ -25,6 +25,7 @@ from app.models.interview_analysis import (
     InterviewReportPayload,
 )
 from app.services.citation_allowlist import CitationAllowlist
+from app.services.notion_retriever_factory import build_notion_retriever
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
     NotionKnowledgeChunk,
@@ -37,11 +38,11 @@ ANALYSIS_VERSION = "interview-review-v1"
 REFERENCE_ANSWER_VERSION = "interview-reference-answer-v1"
 
 
-def _default_retriever() -> FixtureNotionRetriever:
-    """Provide a local private-index fixture until Supabase is configured."""
+def _default_retriever() -> NotionRetriever:
+    """Use configured private ES, retaining the deterministic local fixture."""
 
     database_id = get_settings().notion_interview_knowledge_database_id
-    return FixtureNotionRetriever(
+    fixture = FixtureNotionRetriever(
         [
             NotionKnowledgeChunk(
                 owner_id=1,
@@ -67,6 +68,7 @@ def _default_retriever() -> FixtureNotionRetriever:
             ),
         ]
     )
+    return build_notion_retriever(fixture)
 
 
 def _key_points(question: str, answer: str) -> list[str]:
