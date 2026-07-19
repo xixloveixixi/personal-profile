@@ -1,0 +1,147 @@
+import unittest
+
+from app.services.elasticsearch_notion import ElasticsearchNotionRetriever
+
+
+class FakeTransport:
+    def __init__(self, payload=None, error=None):
+        self.payload = payload or {"hits": {"hits": []}}
+        self.error = error
+        self.calls = []
+
+    def search(self, *, index, body, headers):
+        self.calls.append((index, body, headers))
+        if self.error:
+            raise self.error
+        return self.payload
+
+
+def source(**overrides):
+    value = {
+        "owner_id": "1",
+        "notion_database_id": "db-private",
+        "page_id": "page-1",
+        "page_title": "消息平台重构",
+        "page_url": "https://notion.so/page-1",
+        "last_edited_time": "2026-07-19T00:00:00Z",
+        "content_hash": "hash-1",
+        "chunk_index": 0,
+        "content": "Go 幂等和失败补偿",
+    }
+    value.update(overrides)
+    return value
+
+
+def payload(source_value=None, score=0.9):
+    return {"hits": {"hits": [{"_score": score, "_source": source_value or source()}]}}
+
+
+def filters(node):
+    return node.get("filter", []) if isinstance(node, dict) else []
+
+
+class ElasticsearchNotionRetrieverTests(unittest.TestCase):
+    def test_rrf_request_contains_bm25_knn_and_scope_filters(self):
+        transport = FakeTransport(payload())
+        retriever = ElasticsearchNotionRetriever(index_alias="private_notion_chunks_current", transport=transport)
+
+        result = retriever.search(
+            owner_id=1,
+            notion_database_id="db-private",
+            query="幂等失败补偿",
+            top_k=3,
+            query_embedding=[0.1, 0.2],
+        )
+
+        self.assertEqual(result.status, "hit")
+        index, body, _ = transport.calls[0]
+        self.assertEqual(index, "private_notion_chunks_current")
+        retrievers = body["retriever"]["rrf"]["retrievers"]
+        self.assertIn("standard", retrievers[0])
+        self.assertIn("knn", retrievers[1])
+        standard_filters = retrievers[0]["standard"]["query"]["bool"]["filter"]
+        knn_filters = retrievers[1]["knn"]["filter"]
+        self.assertEqual(standard_filters, knn_filters)
+        self.assertIn({"term": {"owner_id": "1"}}, standard_filters)
+        self.assertIn({"term": {"notion_database_id": "db-private"}}, standard_filters)
+
+    def test_without_embedding_only_sends_bm25(self):
+        transport = FakeTransport(payload())
+        retriever = ElasticsearchNotionRetriever(index_alias="private_notion_chunks_current", transport=transport)
+
+        result = retriever.search(owner_id=1, notion_database_id="db-private", query="幂等")
+
+        self.assertEqual(result.status, "hit")
+        body = transport.calls[0][1]
+        self.assertNotIn("retriever", body)
+        self.assertIn("multi_match", body["query"]["bool"]["must"][0])
+        self.assertEqual(
+            body["query"]["bool"]["filter"],
+            [
+                {"term": {"owner_id": "1"}},
+                {"term": {"notion_database_id": "db-private"}},
+            ],
+        )
+
+    def test_parses_private_hit_metadata(self):
+        transport = FakeTransport(payload())
+        result = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current", transport=transport
+        ).search(owner_id=1, notion_database_id="db-private", query="消息")
+
+        hit = result.hits[0]
+        self.assertEqual(hit.page_id, "page-1")
+        self.assertEqual(hit.title, "消息平台重构")
+        self.assertEqual(hit.source_key, "notion:page-1:0")
+        self.assertEqual(hit.score, 0.9)
+
+    def test_empty_or_invalid_input_returns_explicit_no_match(self):
+        transport = FakeTransport(payload())
+        retriever = ElasticsearchNotionRetriever(index_alias="private_notion_chunks_current", transport=transport)
+        self.assertEqual(
+            retriever.search(owner_id=1, notion_database_id="db-private", query="  " ).reason,
+            "empty_query",
+        )
+        self.assertEqual(
+            retriever.search(owner_id=1, notion_database_id="db-private", query="消息", top_k=0).reason,
+            "invalid_top_k",
+        )
+        self.assertEqual(len(transport.calls), 0)
+
+    def test_no_match_and_fail_closed_responses(self):
+        no_match = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current",
+            transport=FakeTransport({"hits": {"hits": []}}),
+        ).search(owner_id=1, notion_database_id="db-private", query="Kafka")
+        self.assertEqual(no_match.status, "no_match")
+
+        invalid = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current",
+            transport=FakeTransport(payload(source_value={"page_id": "page-1"})),
+        ).search(owner_id=1, notion_database_id="db-private", query="消息")
+        self.assertEqual(invalid.status, "unavailable")
+        self.assertEqual(invalid.reason, "missing_source_field:title")
+
+    def test_transport_exception_and_scope_mismatch_do_not_leak(self):
+        failed = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current",
+            transport=FakeTransport(error=RuntimeError("down")),
+        ).search(owner_id=1, notion_database_id="db-private", query="消息")
+        self.assertEqual(failed.status, "unavailable")
+
+        leaked = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current",
+            transport=FakeTransport(payload(source_value=source(owner_id=2))),
+        ).search(owner_id=1, notion_database_id="db-private", query="消息")
+        self.assertEqual(leaked.status, "unavailable")
+        self.assertEqual(leaked.reason, "owner_scope_mismatch")
+
+    def test_rejects_public_or_path_like_alias(self):
+        with self.assertRaises(ValueError):
+            ElasticsearchNotionRetriever(index_alias="knowledge_vectors", transport=FakeTransport())
+        with self.assertRaises(ValueError):
+            ElasticsearchNotionRetriever(index_alias="private/public", transport=FakeTransport())
+
+
+if __name__ == "__main__":
+    unittest.main()
