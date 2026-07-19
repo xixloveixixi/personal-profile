@@ -18,6 +18,8 @@ from app.models.interview_analysis import (
     InterviewAnalyzeRequest,
     InterviewAnalyzeResponse,
     InterviewAnalyzeQuestionResult,
+    InterviewAnalysisSuggestion,
+    InterviewFinding,
     InterviewReferenceAnswerRequest,
     InterviewReferenceAnswerResponse,
     InterviewQuestionAnalysisPayload,
@@ -25,6 +27,7 @@ from app.models.interview_analysis import (
     InterviewReportPayload,
 )
 from app.services.citation_allowlist import CitationAllowlist
+from app.services.notion_retriever_factory import build_notion_retriever
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
     NotionKnowledgeChunk,
@@ -35,13 +38,29 @@ from app.services.notion_retrieval import (
 
 ANALYSIS_VERSION = "interview-review-v1"
 REFERENCE_ANSWER_VERSION = "interview-reference-answer-v1"
+_VALIDATION_SIGNALS = (
+    "验证", "指标", "监控", "测试", "失败", "补偿", "边界", "重试", "回滚",
+    "validate", "metric", "monitor", "test", "failure", "retry", "rollback", "boundary",
+)
 
 
-def _default_retriever() -> FixtureNotionRetriever:
-    """Provide a local private-index fixture until Supabase is configured."""
+def _unique_ints(values: list[int]) -> list[int]:
+    """Keep evidence identifiers deterministic while removing duplicates."""
+
+    return list(dict.fromkeys(values))
+
+
+def _unique_strings(values: list[str]) -> list[str]:
+    """Keep citation keys deterministic while removing duplicates."""
+
+    return list(dict.fromkeys(values))
+
+
+def _default_retriever() -> NotionRetriever:
+    """Use configured private ES, retaining the deterministic local fixture."""
 
     database_id = get_settings().notion_interview_knowledge_database_id
-    return FixtureNotionRetriever(
+    fixture = FixtureNotionRetriever(
         [
             NotionKnowledgeChunk(
                 owner_id=1,
@@ -67,6 +86,7 @@ def _default_retriever() -> FixtureNotionRetriever:
             ),
         ]
     )
+    return build_notion_retriever(fixture)
 
 
 def _key_points(question: str, answer: str) -> list[str]:
@@ -109,6 +129,60 @@ def _analyze_question(
     )
 
 
+def _lacks_validation_signal(answer: str) -> bool:
+    normalized = answer.casefold()
+    return bool(answer.strip()) and not any(signal.casefold() in normalized for signal in _VALIDATION_SIGNALS)
+
+
+def _build_finding(
+    question_ids: list[int],
+    citation_keys: list[str],
+) -> InterviewFinding:
+    return InterviewFinding(
+        fingerprint="validation-and-failure-boundary",
+        title="工程方案验证与失败边界仍不完整",
+        observation=(
+            "本次回答能描述方案，但没有充分说明如何验证稳定性、处理失败场景或确认结果。"
+            "这只是基于本次回答的候选待加强项，不能等同于能力缺失。"
+        ),
+        evidenceQuestionIds=_unique_ints(question_ids),
+        evidenceCitationKeys=_unique_strings(citation_keys),
+    )
+
+
+def _build_training_suggestion(finding: InterviewFinding) -> InterviewAnalysisSuggestion:
+    return InterviewAnalysisSuggestion(
+        suggestionType="plan_update",
+        findingFingerprint=finding.fingerprint,
+        title="补充工程方案验证与失败边界训练",
+        description="通过一次口述复盘和一次小型演练，补充验证指标、失败场景和补偿边界。",
+        reason="本次复盘中的回答缺少可核验的验证和失败处理说明。",
+        evidenceQuestionIds=_unique_ints(finding.evidence_question_ids),
+        evidenceCitationKeys=_unique_strings(finding.evidence_citation_keys),
+        payload={
+            "target": "learning_plan",
+            "updateType": "plan_update",
+            "plan": {
+                "title": "工程方案验证与失败边界训练",
+                "description": "针对本次复盘发现，练习说明验证指标、失败场景和补偿边界。",
+                "source": "ai_generated",
+                "status": "draft",
+            },
+            "tasks": [
+                {
+                    "title": "重新口述一次方案的验证指标和失败处理",
+                    "description": "围绕本次复盘题目写下验证方式、失败场景和补偿边界。",
+                    "taskType": "practice",
+                    "status": "pending",
+                    "priority": 1,
+                    "estimatedMinutes": 60,
+                    "sortOrder": 1,
+                }
+            ],
+        },
+    )
+
+
 def analyze_interview_review(
     request: InterviewAnalyzeRequest,
     *,
@@ -122,6 +196,8 @@ def analyze_interview_review(
     notion_unavailable = False
     strengths: list[InterviewReportBullet] = []
     risks: list[InterviewReportBullet] = []
+    finding_question_ids: list[int] = []
+    finding_citation_keys: list[str] = []
 
     for item in request.questions:
         result = retriever.search(
@@ -144,13 +220,22 @@ def analyze_interview_review(
         citation_keys.extend(hit.source_key for hit in result.hits)
         if result.status != "hit":
             citation_keys.append("ai_general")
-        validated = allowlist.validate(citation_keys)
-        accepted_keys = [source.source_key for source in validated.accepted]
+        validated = allowlist.validate(_unique_strings(citation_keys))
+        if validated.rejected:
+            raise ValueError("analysis contains a citation outside the allowlist")
+        accepted_keys = _unique_strings([source.source_key for source in validated.accepted])
         for source in validated.accepted:
             all_citations[source.source_key] = InterviewAnalysisCitation.model_validate(source.to_dict())
 
         analysis = _analyze_question(item.question, item.answer, result, accepted_keys)
         question_results.append(InterviewAnalyzeQuestionResult(questionId=item.question_id, analysis=analysis))
+
+        if _lacks_validation_signal(item.answer):
+            if item.question_id not in finding_question_ids:
+                finding_question_ids.append(item.question_id)
+            for key in accepted_keys:
+                if key not in finding_citation_keys:
+                    finding_citation_keys.append(key)
 
         if result.status == "hit":
             strengths.append(
@@ -169,6 +254,13 @@ def analyze_interview_review(
                 )
             )
 
+    findings = []
+    suggestions = []
+    if finding_question_ids:
+        finding = _build_finding(finding_question_ids, finding_citation_keys)
+        findings.append(finding)
+        suggestions.append(_build_training_suggestion(finding))
+
     knowledge_status = "unavailable" if notion_unavailable else "fresh"
     return InterviewAnalyzeResponse(
         runId=f"interview-review-{request.review_id}-{uuid4().hex}",
@@ -177,13 +269,14 @@ def analyze_interview_review(
         analysisVersion=ANALYSIS_VERSION,
         report=InterviewReportPayload(
             overallSummary="本次复盘已完成逐题结构化分析；建议继续补充个人贡献、技术取舍和验证结果。",
+            findings=findings,
             strengths=strengths,
             risks=risks,
             actionSuggestionIds=[],
         ),
         questions=question_results,
         citations=list(all_citations.values()),
-        suggestions=[],
+        suggestions=suggestions,
     )
 
 

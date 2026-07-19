@@ -32,6 +32,11 @@ class Settings(BaseSettings):
 
     # Stage 13 private Notion index. The fixture value keeps local analyze tests offline.
     notion_interview_knowledge_database_id: str = "fixture-private"
+    notion_token: str = ""
+    elasticsearch_enabled: bool = False
+    elasticsearch_url: str = ""
+    elasticsearch_api_key: str = ""
+    elasticsearch_index_alias: str = "private_notion_chunks_current"
 
     # CORS
     cors_allowed_origins: List[str] = Field(
