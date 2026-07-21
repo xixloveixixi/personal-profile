@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "project_experience_hit",
+      "scenario": "project_experience",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1301,
+        "title": "Backend interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "second",
+        "questions": [
+          {
+            "questionId": 13011,
+            "sortOrder": 1,
+            "question": "How did you design idempotency for the message platform?",
+            "answer": "I used a business key, a unique constraint, and failure compensation, then tested retries and rollback boundaries.",
+            "questionType": "project_experience",
+            "questionTypeSource": "user"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "hit",
+          "hits": [
+            {
+              "pageId": "page-project",
+              "title": "Message Platform",
+              "url": "https://notion.example/page-project",
+              "lastEditedTime": "2026-07-18T10:00:00Z",
+              "contentHash": "hash-project",
+              "chunkIndex": 0,
+              "content": "Owned message platform idempotency, failure compensation, and transaction boundaries.",
+              "score": 0.91
+            }
+          ]
+        },
+        "resume": {
+          "status": "no_match"
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.questionType", "equals": "project_experience"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "hit"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "used"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "supported"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13011", "notion:page-project:0"]},
+        {"path": "citationKeys", "equals": ["answer:question:13011", "notion:page-project:0"]},
+        {"path": "meta.eventKinds", "equals": ["embedding", "notion", "resume", "llm"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
+      "id": "internship_experience_resume_hit",
+      "scenario": "internship_experience",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1302,
+        "title": "Internship interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer Intern",
+        "interviewRound": "first",
+        "questions": [
+          {
+            "questionId": 13021,
+            "sortOrder": 1,
+            "question": "What did you own during your backend internship?",
+            "answer": "I implemented API endpoints, improved logging, and verified error handling with integration tests.",
+            "questionType": "internship_experience",
+            "questionTypeSource": "model"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "no_match"
+        },
+        "resume": {
+          "status": "hit",
+          "chunks": [
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 0,
+              "content": "Implemented backend APIs and improved logging during a backend internship.",
+              "score": 0.88
+            }
+          ]
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.questionType", "equals": "internship_experience"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "hit"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "used"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "supported"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13021", "resume:resume-v1:0"]},
+        {"path": "citationKeys", "equals": ["answer:question:13021", "resume:resume-v1:0"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
+      "id": "general_technical_hit_discarded",
+      "scenario": "general_technical",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1303,
+        "title": "Technical interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "first",
+        "questions": [
+          {
+            "questionId": 13031,
+            "sortOrder": 1,
+            "question": "What is idempotency?",
+            "answer": "Idempotency keeps repeated requests from creating repeated side effects by using a stable key and checking the result.",
+            "questionType": "general_technical",
+            "questionTypeSource": "user"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "hit",
+          "hits": [
+            {
+              "pageId": "page-project",
+              "title": "Message Platform",
+              "url": "https://notion.example/page-project",
+              "lastEditedTime": "2026-07-18T10:00:00Z",
+              "contentHash": "hash-project",
+              "chunkIndex": 0,
+              "content": "Owned message platform idempotency and failure compensation.",
+              "score": 0.91
+            }
+          ]
+        },
+        "resume": {
+          "status": "hit",
+          "chunks": [
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 0,
+              "content": "Worked on idempotency and failure compensation.",
+              "score": 0.87
+            }
+          ]
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.questionType", "equals": "general_technical"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "hit"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "discarded"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "missing"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13031", "ai_general"]},
+        {"path": "citationKeys", "equals": ["answer:question:13031", "ai_general"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
+      "id": "mixed_personal_hits",
+      "scenario": "mixed",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1304,
+        "title": "Mixed interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "second",
+        "questions": [
+          {
+            "questionId": 13041,
+            "sortOrder": 1,
+            "question": "How did your project and internship experience shape your API design?",
+            "answer": "I combined lessons from an internship API project with my later message platform work and validated the tradeoffs with tests.",
+            "questionType": "mixed",
+            "questionTypeSource": "model"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "hit",
+          "hits": [
+            {
+              "pageId": "page-project",
+              "title": "Message Platform",
+              "url": "https://notion.example/page-project",
+              "lastEditedTime": "2026-07-18T10:00:00Z",
+              "contentHash": "hash-project",
+              "chunkIndex": 0,
+              "content": "Designed message platform APIs and validated failure boundaries.",
+              "score": 0.9
+            }
+          ]
+        },
+        "resume": {
+          "status": "hit",
+          "chunks": [
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 0,
+              "content": "Built backend APIs during an internship and improved service reliability.",
+              "score": 0.86
+            }
+          ]
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.questionType", "equals": "mixed"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "hit"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "used"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "supported"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13041", "resume:resume-v1:0", "notion:page-project:0"]},
+        {"path": "citationKeys", "equals": ["answer:question:13041", "resume:resume-v1:0", "notion:page-project:0"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
+      "id": "no_match_general",
+      "scenario": "no_match",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1305,
+        "title": "No match interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "first",
+        "questions": [
+          {
+            "questionId": 13051,
+            "sortOrder": 1,
+            "question": "How would you explore an unfamiliar system?",
+            "answer": "I would map the main modules, dependencies, and operational risks before changing code.",
+            "questionType": "general_technical",
+            "questionTypeSource": "model"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "no_match"
+        },
+        "resume": {
+          "status": "no_match"
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.questionType", "equals": "general_technical"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "no_match"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "discarded"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "missing"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13051", "ai_general"]},
+        {"path": "citationKeys", "equals": ["answer:question:13051", "ai_general"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
+      "id": "unavailable_private_sources",
+      "scenario": "unavailable",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 1306,
+        "title": "Unavailable source interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "first",
+        "questions": [
+          {
+            "questionId": 13061,
+            "sortOrder": 1,
+            "question": "Describe a difficult production incident you handled.",
+            "answer": "I would first preserve evidence, define the blast radius, and then test a rollback or mitigation path.",
+            "questionType": "project_experience",
+            "questionTypeSource": "user"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "unavailable",
+          "reason": "fixture_notion_down"
+        },
+        "resume": {
+          "status": "unavailable",
+          "reason": "fixture_resume_down"
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "unavailable"},
+        {"path": "questions[0].analysis.questionType", "equals": "project_experience"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "unavailable"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "not_applicable"},
+        {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "missing"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13061", "ai_general"]},
+        {"path": "citationKeys", "equals": ["answer:question:13061", "ai_general"]},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    }
+  ]
+}
