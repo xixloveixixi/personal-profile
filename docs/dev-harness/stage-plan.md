@@ -791,125 +791,158 @@
 
 ## 当前阶段：阶段 13 面试复盘与 Notion 证据库（FB-10）
 
-> 状态：REQUIREMENT / CONTRACT，设计、接口和表结构已冻结，尚未进入编码。
+> 状态：DONE，Stage 13 核心后端、Agent、私有检索、trace/eval、失败重试、报告页和桌面/移动端浏览器上传闭环已完成验收；后续进入维护/迭代。
 > 设计文档：`docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`
 
 ### 阶段目标
 
-在现有学习工作台、AI Coach、知识图谱和建议确认流之上，新增私有面试复盘模块。用户上传包含问题与回答的文档，校正结构后生成不含数值评分、带证据来源的逐题复盘；系统自动检索 Notion 专用资料数据库中的项目、实习和经历页面，并把薄弱点和改进计划作为待确认建议接回现有学习闭环。
+在现有学习工作台和 AI Coach 之上，新增私有面试复盘模块。用户上传包含问题与回答的文档，校正结构后生成带证据来源和 0-10 分理由的逐题复盘；系统自动检索用户自己的简历向量和 Notion 专用资料数据库中的项目、实习和经历页面，并把带证据的待加强项和训练行动接回现有学习目标、计划、任务和进度闭环。
 
 ### 本阶段做什么
 
-- 支持 `.pdf` / `.docx` / `.md` / `.txt` 问答文档和可选简历上传；PDF 第一版只支持可复制文字。
-- 自动解析并允许用户增删、编辑、排序问答。
+- 支持 `.txt` / `.md` / `.docx` / 可复制文字 `.pdf` 问答文档；本版不支持音频、录音、语音转写或双人/单人模式。
+- 允许模型从完全自由文本中自行判断问题与回答，并允许用户在分析前增删、编辑、排序和校正问答。
+- 单独维护用户简历：只允许 ".pdf"，最大 20 MB，校验 "%PDF-" 文件头；按用户目录保存，上传新简历替换旧简历并清除旧 resume_chunk 向量缓存。
+- 使用 pypdf 提取简历文本，按段落切分为约 1000 字符的块，保留约 150 字符重叠，由配置的 embedding 模型生成 resume_chunk 向量。
 - 保存公司、岗位、轮次、日期、可选 JD 摘要和结构化简历摘要。
 - 新增复盘列表、新建流程和双栏报告详情页。
-- 为每道题生成证据、问题判断、改进框架、关键知识点和按需参考答案。
-- 使用隔离的 Supabase 私有向量索引检索 Notion 专用资料数据库，展示页面级标题与 URL。
+- 复盘创建持久化 session，异步生成结果；前端轮询任务状态，完成后进入复盘结果页。
+- 按每道题检索最相关的简历片段和 Notion 证据，再交给模型作为面试官/复盘上下文；不把整份简历直接塞给模型。
+- 为每道题生成 0-10 分、评分理由、回答原话证据、回答优缺点评价、理解判断、具体改进建议、薄弱点和遗漏关键点。
+- 为整场面试生成平均分、整体评价、新薄弱点、新强项、表达习惯、思维优势、思维短板、历史进步、持续问题和新发现问题。
+- 使用固定评分刻度：`0=完全跑偏`、`3=有印象但理解有误`、`5=大方向对但浅`、`7=理解正确且有自己思考`、`10=深入透彻`；中间分数必须给出插值理由。
+- 将结构化 JSON 格式化为可读 Markdown 复盘内容并保存到 session。
+- 使用与公开知识库物理隔离的 Elasticsearch 8.x 私有索引检索 Notion 专用资料数据库，使用 IK 中文分词、BM25 + dense vector 混合检索，展示页面级标题与 URL；该索引只提供个人经历证据，不作为 weakness 的自动事实来源。
 - Notion 检索链路允许引入 Redis 热缓存，但仅缓存检索结果、chunk 文本、citation pack 和页面摘要；缓存键需包含 `owner_id`、`query_hash`、`index_version`，Notion 或索引更新后自动失效，Redis 不作为真源。
 - 为每次分析、重试和按需参考答案生成 Agent Run trace，记录 prompt 版本、检索结果、工具调用、token、耗时和错误，并提供按 `run_id` 排查的内部详情页。
 - 建立固定 `eval_cases` 回归评估集，覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后都要跑回归并输出 pass rate、失败样例和回归报告。
-- 生成 `weakness` / `plan_update` pending 建议，用户确认后才写正式知识上下文、学习计划和任务。
-- 最小化保留敏感材料：不保存原始文件和简历全文。
+- 生成带题目/引用证据的复盘发现和 pending `interview_review_action` 训练行动，用户确认后才写正式学习目标、计划和任务。
+- 最小化保留敏感材料：问答原始文件解析后删除；简历文件按用户目录保存，但不把简历全文直接作为模型上下文，向量重建前清除旧缓存。
 
 ### 本阶段不做什么
 
 - 不支持扫描 PDF/OCR、旧版 `.doc`、宏文档、音频或语音转写。
 - 不做模拟面试、实时 Copilot、自动追问或跨场趋势分析。
-- 不做整体、维度或逐题数值评分。
+- 不做音频上传、语音转写、双人/单人对答模式、实时 Copilot、模拟面试或自动追问。
+- 不把整份简历每次直接发送给模型；必须采用文本提取、分块、Embedding 和按题向量检索。
 - 不把 Notion 暴露为用户上传或“同步材料”步骤。
 - 不复用公开 `knowledge_vectors`，不允许公开 Chat 访问私有 Notion 内容。
 - 不允许 AI 编造个人项目、实习职责、业务数据或 Notion 引用。
 - 不允许 AI 绕过 pending 建议直接改画像、图谱、目标、计划或任务。
+- 面试复盘链路不依赖 `knowledge_node`、`knowledge_edge`、图谱同步或图谱 Agent 工具；Stage 12 聊天建议和图谱剩余代码另行盘点。
 
 ### Stage 13 设计决策（2026-07-14 冻结）
 
-- **输入边界**：问答文档必填，本次简历和 JD 可选；问答必须在分析前由用户校正确认。
+- **输入边界**：问答文档必填，JD 可选；问答采用完全自由文本并必须在分析前由用户校正确认。简历独立维护，不作为每次复盘的临时上传材料。
+- **新版输入边界**：问答文档支持 ".txt" / ".md" / ".docx" / 可复制文字 ".pdf"，采用完全自由文本解析；简历独立上传，只允许 20 MB 以内且文件头为 `%PDF-` 的 PDF。
 - **来源边界**：Notion 是长期个人证据库，不是本次上传材料；用户侧不展示同步按钮，后台仅维护可重建索引。
 - **引用边界**：来源分为本次回答、本次简历、Notion 页面和 AI 通用建议。Notion 引用只展示页面标题与 URL，并必须通过服务端 allowlist 校验。
 - **事实边界**：Notion 与回答冲突时标记待确认；无个人依据时只能生成通用知识或表达模板，不能生成新的个人经历。
-- **隐私边界**：原始文件和简历全文解析后删除；MySQL 只保存结构化问答、摘要、报告和引用。
-- **存储边界**：MySQL 是复盘业务真源；Supabase 私有索引是可重建检索缓存，与公开知识库物理隔离。
+- **隐私边界**：问答原始文件解析后删除；简历 PDF 按用户目录保存并在替换时清除旧文件和旧向量，MySQL 只保存结构化问答、简历摘要、报告和引用，不保存简历全文。
+- **存储边界**：MySQL 是复盘业务真源；Elasticsearch 私有索引是可重建检索缓存，与公开知识库物理隔离。
+- **检索边界**：ES 查询必须硬过滤 `owner_id + notion_database_id`，使用 BM25 + dense vector 混合检索和稳定的 `index_version`；ES 不可用时不回退公开索引。
 - **缓存边界**：Redis 只作为 Notion RAG 的热缓存层，不参与事实判断；命中后仍需走 citation allowlist 和索引版本校验。
-- **写入边界**：复盘生成的薄弱点和计划只创建 pending `knowledge_suggestion`；确认后复用 Stage 12 事务写正式数据。
+- **写入边界**：复盘生成的待加强项和训练行动只创建 pending `interview_review_action`；确认后才写正式学习目标、计划和任务。
 - **重试边界**：解析失败需要重新上传文件；分析失败可基于已保存草稿直接 retry。
 - **UI 决策**：报告桌面端左侧阅读、右侧行动；移动端上下排列，不做标签页分割主要证据与行动。
+- **去图谱决策**：用户侧和 Stage 13 复盘链路不展示或调用知识图谱；复盘发现作为报告历史，训练行动直接连接学习数据。
+
+### Stage 13 TechSpar 借鉴边界（2026-07-20）
+
+- 保留“创建 session → 异步任务 → 前端轮询 → 结果页”的一次性文档 pipeline。
+- 保留各阶段之间的结构化 JSON、原话证据、失败重试和 stale task 恢复；Agent 只输出候选发现/行动，Go 负责校验、owner 隔离、幂等、事务和确认写入。
+- 复盘上下文按题组合回答、相关简历 chunk、Notion 证据、个人画像、历史薄弱点/强项、公司、岗位和可选 JD。
+- 当前不引入面向交互式模拟面试的 LangGraph；未来只有在需要多轮追问、长流程中断恢复时重新评估。
+ - `api-contract.md` 与 `schema.md` 已于 2026-07-20 重冻；后续业务代码只能按独立简历资源、resume_chunk 向量和 0-10 评分契约实现。
+- `api-contract.md` 与 `schema.md` 已于 2026-07-20 重冻；后续业务代码只能按独立简历资源、resume_chunk 向量和 0-10 评分契约实现。
+- 2026-07-21 起每道题增加可编辑 `questionType`：首次识别由模型给出，用户校正后以 `questionTypeSource=user` 保存；分类不是检索开关，分析阶段仍先检索再过滤个人证据。
 
 ### 闸门检查
 
 #### Gate A：需求闸门
 
-- [x] 是否确认第一版只做文档复盘，PDF 仅支持可复制文字，不做扫描 OCR、录音、模拟面试和数值评分？
+- [x] 是否确认第一版只做文档复盘，PDF 仅支持可复制文字，不做扫描 OCR、录音、语音转写、双人/单人模式、模拟面试或自动追问？
+- [x] 是否确认逐题和整场复盘采用 0-10 分，并要求每个分数附带证据和理由？
+- [x] 是否确认简历独立维护：20 MB、PDF 文件头校验、按用户目录替换旧文件、清除旧向量、按题检索 chunk？
 - [x] 是否确认 Notion 是长期证据库，不是每次复盘的上传或同步材料？
 - [x] 是否确认输出必须包含逐题证据、改进框架、按需参考答案和待确认行动？
 - [x] 是否确认个人经历无材料依据时禁止编造，只能标记缺少证据？
 
 #### Gate B：设计闸门
 
-- [x] `schema.md` 中 `interview_review` / `interview_review_question` / `interview_review_citation` DDL 是否已冻结？
+ - [x] `schema.md` 中已冻结 review session、resume_document、resume_chunk/vector、逐题评分和整场总结字段。
+- [x] `schema.md` 中已冻结 review session、resume_document、resume_chunk/vector、逐题评分和整场总结字段。
 - [x] `knowledge_suggestion.source_interview_review_id` 扩展是否已冻结？
-- [x] Supabase 私有 Notion 索引表和 owner 隔离规则是否已冻结？
-- [x] `api-contract.md` 中复盘 CRUD、parse、analyze、retry、reference-answer 接口是否已冻结？
+- [x] Elasticsearch 8.x 私有 Notion index mapping、owner 隔离和混合检索规则是否已冻结？
+ - [x] `api-contract.md` 中已冻结文档上传、自由文本 Q&A 校正、resume 替换、异步 session 轮询、逐题/整场评分和 retry 接口。
+- [x] `api-contract.md` 中已冻结文档上传、自由文本 Q&A 校正、resume 替换、异步 session 轮询、逐题/整场评分和 retry 接口。
 - [x] 是否确认引用 allowlist、Notion 冲突和无命中降级规则？
 - [x] 是否确认双栏报告、移动端上下布局和建议确认流？
+- [x] 是否确认 Stage 13 使用 `interview_review_action` 保存 pending 训练行动，不复用知识图谱建议写入？
+- [x] 是否确认复盘报告保存结构化 findings，任务完成后不自动将发现标记为已解决？
 
 #### Gate C：学习闸门
 
-- [ ] 是否了解 multipart 文件上传、MIME/文件签名校验和临时文件清理？
-- [ ] 是否了解 `.docx` / Markdown / text 的最小解析方式和问答结构校正流程？
-- [ ] 是否了解 Notion database/page/block API、分页和 `last_edited_time`？
-- [ ] 是否了解向量索引分区、citation allowlist 和私有/公开检索隔离？
-- [ ] 是否了解异步状态机、幂等 analyze 和 stale task 恢复？
+- [x] 是否了解 multipart 文件上传、MIME/文件签名校验和临时文件清理？
+- [x] 是否了解 `.docx` / Markdown / text 的最小解析方式和问答结构校正流程？
+- [x] 是否了解 Notion database/page/block API、分页和 `last_edited_time`？
+- [x] 是否了解向量索引分区、citation allowlist 和私有/公开检索隔离？
+- [x] 是否了解异步状态机、幂等 analyze 和 stale task 恢复？
 
 #### Gate D：编码闸门
 
-- [x] 是否明确影响范围：Harness/SDD、Supabase SQL、backend model/repository/handler/router、agent-service parse/analyze/retrieval、`lib/api/private.ts`、admin 菜单与复盘页面？
-- [x] 是否确认新增 Python/Notion/embedding 依赖前先锁定版本并回看本阶段设计？
-- [x] 是否确认先完成 parse + 草稿校正小闭环，再进入 analyze + 引用 + 建议闭环？
+- [x] 是否明确影响范围：Harness/SDD、Elasticsearch mapping/provider、backend model/repository/handler/router、agent-service parse/analyze/retrieval、`lib/api/private.ts`、admin 菜单与复盘页面？
+- [x] 是否确认新增范围：`interview_review_action` migration/model/repository/handler/router、Agent findings/actions、复盘详情行动卡片？
+- [x] 是否确认新增 Python/Notion/Elasticsearch/embedding 依赖前先锁定版本并回看本阶段设计？
+- [x] 是否确认先完成文档解析 + 自由文本 Q&A 草稿校正，再进入异步 analyze + 简历/Notion 检索 + 评分/引用/建议闭环？
 - [x] 是否明确验收方式：parser fixture、curl、真实 Notion 页面引用、建议 accept、桌面/移动端浏览器和全量 build/test？
 
 #### Gate E：验证闸门
 
-- [ ] `.pdf` / `.docx` / `.md` / `.txt` 均能解析，问答可增删、编辑和排序；扫描 PDF 明确拒绝。
-- [ ] 原始文件和简历全文在解析后不可恢复。
-- [ ] Notion 命中时逐题报告显示正确页面标题和 URL。
-- [ ] Notion 无命中时显示 AI 通用建议，不生成虚假个人经历或引用。
-- [ ] 回答与 Notion 冲突时显示待确认和双方依据。
-- [ ] 按需参考答案能生成、保存并遵守同一引用规则。
-- [ ] 每次分析、重试和参考答案都生成可按 `run_id` 查询的 trace，能看到检索、工具、token、耗时和错误。
-- [ ] 固定 `eval_cases` 回归集覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后输出 pass rate、失败样例和回归报告。
-- [ ] weakness / plan_update 建议确认后分别写入知识上下文和学习计划/任务。
-- [ ] 未确认、忽略或过期建议不写正式数据。
-- [ ] Notion 不可用、AI 超时、非法文件、解析为空和无效引用均有明确错误或降级。
-- [ ] owner 数据隔离、私有索引隔离和公开 Chat 负例通过。
-- [ ] `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
-- [ ] 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
+- [x] 首次解析为每道题返回 `questionType`，用户修改后保存并重新加载仍保留 `questionTypeSource=user`。
+- [x] `.pdf` / `.docx` / `.md` / `.txt` 均能解析，问答可增删、编辑和排序；扫描 PDF 明确拒绝。
+- [x] 简历只接受 20 MB 以内、文件头为 `%PDF-` 的 PDF；按用户隔离保存、替换旧文件并清除旧 resume_chunk 向量。
+- [x] 简历使用 pypdf 提取、约 1000 字符分块、约 150 字符重叠，并按题检索相关向量片段；整份简历不直接进入模型上下文。
+- [x] 问答原始文件解析后不可恢复；简历文件按产品保留策略保存，但简历全文不直接进入复盘模型上下文。
+- [x] Notion 命中时逐题报告显示正确页面标题和 URL。
+- [x] Notion 无命中时显示 AI 通用建议，不生成虚假个人经历或引用。
+- [x] 回答与 Notion 冲突时显示待确认和双方依据。
+- [x] 按需参考答案能生成、保存并遵守同一引用规则。
+- [x] 每次分析、重试和参考答案都生成可按 `run_id` 查询的 trace，能看到检索、工具、token、耗时和错误。
+- [x] 固定 `eval_cases` 回归集覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；本轮 pass rate `1.0`，runner `6/6`。
+- [x] 复盘 findings 能带题目和引用证据展示。
+- [x] pending 训练行动确认后只写学习目标/计划/任务，不写知识图谱。
+- [x] 未确认、忽略或过期建议不写正式数据。
+- [x] Notion 不可用、AI 超时、非法文件、解析为空和无效引用均有明确错误或降级。
+- [x] owner 数据隔离、私有索引隔离和公开 Chat 负例通过。
+- [x] `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
+- [x] 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
 
 #### Gate F：沉淀闸门
 
-- [ ] `progress-log.md` 已更新。
-- [ ] 新踩坑已写入 `pitfalls.md`（如有）。
-- [ ] 下一阶段范围已明确。
+- [x] `progress-log.md` 已更新。
+- [x] 新踩坑已写入 `pitfalls.md`（如有）。
+- [x] 下一阶段范围已明确：无下一阶段，进入维护/迭代。
 
 ### 节奏建议
 
 | 天数 | 目标 | 产出 |
 | --- | --- | --- |
 | Day 1 | 确认设计、schema、API 与私有索引契约 | spec + Harness/SDD 冻结 |
-| Day 2 | MySQL migration/model/repository + Supabase 私有索引 SQL | 数据层可迁移、索引隔离可验证 |
+| Day 2 | MySQL migration/model/repository + Elasticsearch 私有索引 mapping/provider | 数据层可迁移、索引隔离和混合检索可验证 |
 | Day 3 | 文档 parse + 临时文件清理 + parser tests | 三种格式返回可校正问答 |
 | Day 4 | Go 草稿 API + 前端新建/校正流程 | parse 小闭环浏览器可用 |
 | Day 5 | Notion 私有检索 + citation allowlist | 真实页面检索与引用可验证 |
 | Day 6 | 异步 analyze + 报告持久化 + retry | 报告生成状态机闭环 |
 | Day 7 | 双栏报告 + 按需参考答案 | 来源可读、参考答案可生成 |
-| Day 8 | weakness / plan_update 建议联动 + 全量验收 | 复盘进入学习闭环 |
+| Day 8 | findings / training action 联动 + 全量验收 | 复盘进入无图谱学习闭环 |
 
 ### 降级策略
 
 - `.docx` 结构复杂：只提取段落和表格文本，无法识别时进入手动校正，不做版式还原。
 - PDF 只提取可复制文字；PDF 无文字层时明确提示改传可复制文字 PDF，不引入 OCR。
 - Notion 暂不可用：使用最近私有索引；无缓存时只用本次材料和 AI 通用建议。
-- embedding 服务不可用：使用已缓存向量；新页面暂不参与本轮，不降级到公开索引。
+- embedding 或 Elasticsearch 服务不可用：使用已缓存私有索引；新页面暂不参与本轮，不降级到公开索引。
 - LLM 结构化输出两次失败：标记 `failed/analysis`，保留草稿允许 retry。
 - 前端联动耗时：先完成列表、新建、校正和报告，再接建议确认；不删除建议确认边界。
 

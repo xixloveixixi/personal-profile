@@ -100,6 +100,7 @@ func (r *InterviewReviewRepo) SaveAnalysis(
 	citations []InterviewReviewCitationInput,
 	knowledgeStatus, analysisVersion string,
 	knowledgeSnapshotAt *time.Time,
+	actions []InterviewReviewActionInput,
 ) error {
 	if len(questionAnalyses) == 0 {
 		return ErrInterviewReviewEmptyQuestions
@@ -150,7 +151,27 @@ func (r *InterviewReviewRepo) SaveAnalysis(
 				return err
 			}
 		}
-		review.ReportPayload = modelJSON(report)
+		var reportPayload map[string]any
+		if err := json.Unmarshal(report, &reportPayload); err != nil {
+			return errors.New("invalid report payload")
+		}
+		actionIDs := make([]uint64, 0, len(actions))
+		for _, input := range actions {
+			if input.ReviewID != reviewID {
+				return ErrInterviewReviewActionConflict
+			}
+			action, err := createPendingInterviewReviewActionTx(tx, ownerID, input)
+			if err != nil {
+				return err
+			}
+			actionIDs = append(actionIDs, action.ID)
+		}
+		reportPayload["actionSuggestionIds"] = actionIDs
+		persistedReport, err := json.Marshal(reportPayload)
+		if err != nil {
+			return err
+		}
+		review.ReportPayload = modelJSON(persistedReport)
 		review.KnowledgeStatus = knowledgeStatus
 		review.KnowledgeSnapshotAt = knowledgeSnapshotAt
 		review.AnalysisVersion = analysisVersion

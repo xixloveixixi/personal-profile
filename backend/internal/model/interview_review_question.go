@@ -15,6 +15,8 @@ type InterviewReviewQuestion struct {
 	SortOrder                  int            `gorm:"column:sort_order;not null;default:0"`
 	Question                   string         `gorm:"column:question;type:text;not null"`
 	Answer                     string         `gorm:"column:answer;type:longtext;not null"`
+	QuestionType               string         `gorm:"column:question_type;type:varchar(32);not null;default:general_technical"`
+	QuestionTypeSource         string         `gorm:"column:question_type_source;type:varchar(16);not null;default:model"`
 	AnalysisPayload            datatypes.JSON `gorm:"column:analysis_payload;type:json"`
 	ReferenceAnswer            *string        `gorm:"column:reference_answer;type:longtext"`
 	ReferenceAnswerGeneratedAt *time.Time     `gorm:"column:reference_answer_generated_at"`

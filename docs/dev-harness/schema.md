@@ -664,12 +664,64 @@
 
 ## 已冻结表（Stage 13 / FB-10）
 
-> 状态：✅ 已冻结于 2026-07-14。
+> 状态：✅ 已重冻于 2026-07-20；后续业务代码必须以本节新契约为准。
 > 设计源：`docs/superpowers/specs/2026-07-14-interview-review-notion-knowledge-design.md`。
+
+### resume_document
+
+- **用途**：保存当前 owner 的简历文件元数据和 embedding 处理状态；每个 owner 只有一条当前记录，上传新简历替换旧版本。
+- **DDL**：
+  ```sql
+  CREATE TABLE resume_document (
+    id                BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id          BIGINT UNSIGNED NOT NULL,
+    version           INT             NOT NULL DEFAULT 1,
+    original_filename VARCHAR(255)    NOT NULL,
+    storage_key       VARCHAR(512)    NOT NULL COMMENT 'resume/<owner_id>/current.pdf',
+    mime_type         VARCHAR(128)    NOT NULL DEFAULT 'application/pdf',
+    file_size_bytes   BIGINT UNSIGNED NOT NULL,
+    sha256            CHAR(64)        NOT NULL,
+    status            VARCHAR(32)     NOT NULL DEFAULT 'processing' COMMENT 'processing/ready/failed',
+    chunk_count       INT             NOT NULL DEFAULT 0,
+    failure_message   VARCHAR(512)    NULL,
+    created_at        DATETIME(3)     NOT NULL,
+    updated_at        DATETIME(3)     NOT NULL,
+    deleted_at        DATETIME(3)     NULL,
+    UNIQUE KEY uk_resume_owner (owner_id),
+    UNIQUE KEY uk_resume_storage (storage_key),
+    KEY idx_resume_status (owner_id, status),
+    KEY idx_resume_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='当前用户简历元数据';
+  ```
+- **替换约束**：同一 owner 的新上传必须在事务中删除旧文件、删除旧 `memory_vectors` 中 `source_type=resume_chunk` 的记录，再写入新文件和新版本；失败不能暴露半成品向量。
+- **隐私约束**：查询接口不返回简历全文、storage 真实路径或 embedding；`storage_key` 仅由服务端生成。
+- **关联接口**：`PUT/GET /api/private/learning/resume`。
+
+### `memory_vectors`（SQLite / `source_type=resume_chunk`）
+
+- **用途**：保存可重建的简历向量缓存，不是业务真源；Notion 向量仍使用独立 Elasticsearch 私有索引。
+- **DDL**：
+  ```sql
+  CREATE TABLE memory_vectors (
+    id             TEXT PRIMARY KEY,
+    owner_id       INTEGER NOT NULL,
+    source_type    TEXT NOT NULL,
+    source_id      TEXT NOT NULL,
+    chunk_index    INTEGER NOT NULL,
+    content        TEXT NOT NULL,
+    embedding_json TEXT NOT NULL,
+    metadata_json  TEXT NOT NULL DEFAULT '{}',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (owner_id, source_type, source_id, chunk_index)
+  );
+  ```
+- **约束**：`source_type` 第一版只允许 `resume_chunk`；embedding 维度由 provider 配置冻结，当前为 1536；chunk 约 1000 字符、overlap 约 150 字符；查询必须过滤 `owner_id` 和当前 `source_id`。
+- **删除约束**：替换简历或 owner 删除简历时，按 `owner_id + source_type + source_id` 删除全部旧 chunk，不能只删除第一块或保留孤立向量。
 
 ### interview_review
 
-- **用途**：保存一次私有面试复盘的元数据、状态、材料摘要和整体报告；原始上传文件与简历全文不落库。
+- **用途**：保存一次私有面试复盘的元数据、状态、材料摘要和整体报告；问答原始文件不落库，简历文件由 `resume_document` 按 owner 目录维护，全文不写入 MySQL 或模型上下文。
 - **DDL**：
   ```sql
   CREATE TABLE interview_review (
@@ -684,8 +736,10 @@
     failure_stage         VARCHAR(32)     NULL                  COMMENT 'parse/analysis',
     failure_message       VARCHAR(512)    NULL                  COMMENT '脱敏后的失败说明',
     jd_summary            TEXT            NULL                  COMMENT 'JD 摘要，不保存原始 JD 全文',
-    resume_summary        JSON            NULL                  COMMENT '用户确认的结构化简历摘要',
-    report_payload        JSON            NULL                  COMMENT '通过 JSON Schema 校验的整体报告',
+    resume_id             BIGINT UNSIGNED NULL                  COMMENT '分析时使用的 resume_document.id',
+    resume_version        INT             NULL                  COMMENT '分析时使用的简历版本',
+    resume_summary        JSON            NULL                  COMMENT '当前简历的结构化摘要快照',
+    report_payload        JSON            NULL                  COMMENT '含平均分、评分理由、证据和整体总结的报告',
     knowledge_status      VARCHAR(32)     NOT NULL DEFAULT 'not_used' COMMENT 'not_used/fresh/cached/unavailable',
     knowledge_snapshot_at DATETIME(3)     NULL                  COMMENT '本次分析使用的私有 Notion 索引时间',
     analysis_version      VARCHAR(64)     NOT NULL DEFAULT ''   COMMENT '分析 prompt/schema 版本',
@@ -698,7 +752,7 @@
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='私有面试复盘';
   ```
 - **状态约束**：正常流转为 `draft -> parsing -> ready -> analyzing -> completed`；解析或分析失败进入 `failed`，并用 `failure_stage` 区分。解析失败必须重新上传，分析失败可直接 retry。
-- **报告 schema**：`report_payload` 至少包含 `overallSummary`、`strengths[]`、`risks[]`、`actionSuggestionIds[]`；不包含数值评分。
+- **报告 schema**：`report_payload` 至少包含 `averageScore`、`overallSummary`、`expressionHabits[]`、`thinkingStrengths[]`、`thinkingWeaknesses[]`、`historicalProgress[]`、`persistentProblems[]`、`newFindings[]`、`strengths[]`、`risks[]`、`actionSuggestionIds[]`。
 - **关联接口**：Stage 13 全部 `/api/private/learning/interview-reviews*` 接口。
 
 ### interview_review_question
@@ -713,6 +767,8 @@
     sort_order                    INT             NOT NULL DEFAULT 0,
     question                      TEXT            NOT NULL,
     answer                        LONGTEXT        NOT NULL,
+    question_type                 VARCHAR(32)     NOT NULL DEFAULT 'general_technical' COMMENT 'project_experience/internship_experience/general_technical/mixed',
+    question_type_source          VARCHAR(16)     NOT NULL DEFAULT 'model' COMMENT 'model/user',
     analysis_payload              JSON            NULL              COMMENT '逐题结构化分析',
     reference_answer              LONGTEXT        NULL              COMMENT '按需生成的参考答案',
     reference_answer_generated_at DATETIME(3)     NULL,
@@ -724,7 +780,8 @@
     KEY idx_deleted_at (deleted_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘逐题问答';
   ```
-- **逐题 schema**：`analysis_payload` 固定包含 `summary`、`findings[]`、`improvementFramework[]`、`keyPoints[]`、`evidenceCitationIds[]`、`personalEvidenceStatus`；`personalEvidenceStatus` 只允许 `supported/conflict/missing`。
+- **分类字段**：`question_type` 只允许 `project_experience`、`internship_experience`、`general_technical`、`mixed`；`question_type_source` 只允许 `model`、`user`。历史数据迁移为 `general_technical + model`。
+- **逐题 schema**：`analysis_payload` 固定包含 `score`、`scoreRationale`、`answerEvidence`、`understanding`、`strengths[]`、`weaknesses[]`、`improvementAdvice[]`、`missingKeyPoints[]`、`summary`、`findings[]`、`improvementFramework[]`、`keyPoints[]`、`evidenceCitationIds[]`、`personalEvidenceStatus`、`questionType`、`questionTypeSource`、`retrievalStatus`、`evidenceUsage`；`score` 为 0-10 数字，锚点为 0/3/5/7/10，中间分数必须有理由。
 - **归属约束**：所有查询和写入必须同时校验 `owner_id` 与 `review_id`；不依赖前端传入 owner。
 
 ### interview_review_citation
@@ -759,7 +816,75 @@
 - **引用约束**：`source_type=notion` 时 `notion_page_id/source_title/source_url` 必填；模型返回的 `source_key` 必须存在于服务端本轮 allowlist。
 - **引用粒度**：第一版只展示页面标题与 URL，不保存或展示 block 级定位。
 
-### knowledge_suggestion Stage 13 来源扩展
+### interview_review_action（Stage 13 去图谱闭环修订）
+
+- **用途**：保存面试复盘生成的待确认训练行动。该表替代 Stage 13 对 `knowledge_suggestion` 的依赖，但不替代 Stage 12 AI Coach 的聊天建议基础设施。
+- **DDL**：
+  ```sql
+  CREATE TABLE interview_review_action (
+    id                    BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id              BIGINT UNSIGNED NOT NULL,
+    review_id             BIGINT UNSIGNED NOT NULL,
+    finding_fingerprint   VARCHAR(128)    NOT NULL DEFAULT '',
+    action_type           VARCHAR(32)     NOT NULL COMMENT 'goal_update / plan_update',
+    status                VARCHAR(32)     NOT NULL DEFAULT 'pending' COMMENT 'pending / accepted / rejected / expired',
+    goal_id               BIGINT UNSIGNED NULL,
+    title                 VARCHAR(128)    NOT NULL,
+    description           TEXT            NULL,
+    reason                TEXT            NULL,
+    payload               JSON            NOT NULL,
+    evidence              JSON            NULL,
+    dedupe_key            VARCHAR(128)    NOT NULL,
+    resolved_at           DATETIME(3)     NULL,
+    created_at            DATETIME(3)     NOT NULL,
+    updated_at            DATETIME(3)     NOT NULL,
+    deleted_at            DATETIME(3)     NULL,
+    UNIQUE KEY uk_owner_dedupe (owner_id, dedupe_key),
+    KEY idx_owner_review_status (owner_id, review_id, status),
+    KEY idx_owner_goal_status (owner_id, goal_id, status),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘待确认训练行动';
+  ```
+- **约束**：`action_type` 仅允许 `goal_update` / `plan_update`。Agent 只能创建 `pending` 行动；只有用户 accept 后才允许写 `learning_goal`、`learning_plan`、`learning_task`。accept 不创建、更新或同步 `knowledge_node` / `knowledge_edge`。
+- **payload 白名单**：`goal_update` 只允许 `title`、`description`、`goalType`、`priority`、`deadline`、`status`；`plan_update` 的 `plan` 只允许 `goalId`、`title`、`description`、`source`、`status`、`startDate`、`endDate`，`tasks` 只允许 `title`、`description`、`taskType`、`status`、`priority`、`estimatedMinutes`、`dueDate`、`sortOrder`。
+- **关联接口**：`GET /api/private/learning/interview-reviews/:id`（返回 actions）、`POST /api/private/learning/interview-reviews/:id/actions/:actionId/accept`、`POST /api/private/learning/interview-reviews/:id/actions/:actionId/reject`。
+- **删除语义**：删除复盘时将其 pending action 改为 `expired`；已确认 action 及其产生的学习目标、计划、任务和进度保留。
+
+### interview_review_run（Stage 13 运行追踪）
+
+- **用途**：保存一次面试复盘分析、重试或参考答案生成的脱敏运行摘要，支持 owner 按 `run_id` 排查检索状态、模型版本、耗时和失败原因；不保存简历全文、问答正文、Notion 正文、prompt、密钥或完整模型响应。
+- **DDL**：
+  ```sql
+  CREATE TABLE interview_review_run (
+    id                 BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    owner_id           BIGINT UNSIGNED NOT NULL,
+    review_id          BIGINT UNSIGNED NOT NULL,
+    run_id             VARCHAR(96)     NOT NULL COMMENT '一次分析/重试/参考答案运行标识',
+    run_type           VARCHAR(32)     NOT NULL COMMENT 'analyze / retry / reference_answer',
+    status             VARCHAR(32)     NOT NULL DEFAULT 'running' COMMENT 'running / completed / failed',
+    prompt_version     VARCHAR(64)     NOT NULL DEFAULT '',
+    retrieval_summary  JSON            NULL COMMENT '命中、未命中、不可用和 citation 数量等脱敏摘要',
+    tool_summary       JSON            NULL COMMENT '调用阶段和调用次数等脱敏摘要',
+    tokens_used        INT UNSIGNED    NULL,
+    duration_ms        BIGINT UNSIGNED NULL,
+    error_type         VARCHAR(64)     NULL,
+    error_message      VARCHAR(512)    NULL,
+    started_at          DATETIME(3)    NOT NULL,
+    finished_at         DATETIME(3)    NULL,
+    created_at          DATETIME(3)    NOT NULL,
+    updated_at          DATETIME(3)    NOT NULL,
+    deleted_at          DATETIME(3)    NULL,
+    UNIQUE KEY uk_owner_run (owner_id, run_id),
+    KEY idx_owner_review_started (owner_id, review_id, started_at),
+    KEY idx_owner_status (owner_id, status, updated_at),
+    KEY idx_deleted_at (deleted_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘运行追踪';
+  ```
+- **写入边界**：Go 在分析/重试/参考答案开始时创建 `running` 记录，完成或失败时更新；重复的 analyzing 请求不创建第二条运行记录。
+- **隐私边界**：`retrieval_summary` 只允许计数和状态；`tool_summary` 只允许工具/阶段名称和次数；失败信息必须脱敏并截断到 512 字。
+- **关联接口**：`GET /api/private/learning/interview-reviews/:id/runs/:runId`。
+
+### knowledge_suggestion Stage 13 来源扩展（历史契约，复盘闭环不再使用）
 
 - **用途**：让复盘生成的 `weakness` / `plan_update` 建议可回溯到来源报告。
 - **迁移 DDL**：
@@ -770,41 +895,55 @@
     ADD KEY idx_owner_review_status (owner_id, source_interview_review_id, status);
   ```
 - **删除语义**：软删除复盘时，同一事务把该复盘来源的 pending 建议改为 `expired`；accepted/rejected 建议和已经写入的正式学习数据保留。
+- 2026-07-19 起，Stage 13 面试复盘不再创建或确认 `knowledge_suggestion`；面试复盘训练行动使用 `interview_review_action`，Stage 12 AI Coach 聊天仍可继续使用本表。
 
-## 已冻结派生索引（Stage 13 / Supabase）
+## 已冻结派生索引（Stage 13 / Elasticsearch）
 
-### private_notion_knowledge_vectors
+### `private_notion_chunks_v1` / `private_notion_chunks_current`
 
-- **用途**：保存 Notion 专用项目/实习/经历数据库的私有语义检索分块。该表是可从 Notion 重建的派生缓存，不是业务真源。
-- **PostgreSQL / pgvector DDL**：
-  ```sql
-  CREATE TABLE private_notion_knowledge_vectors (
-    id                  TEXT PRIMARY KEY,
-    owner_id            BIGINT NOT NULL,
-    notion_database_id  TEXT NOT NULL,
-    notion_page_id      TEXT NOT NULL,
-    page_title          TEXT NOT NULL,
-    page_url            TEXT NOT NULL,
-    last_edited_time    TIMESTAMPTZ NOT NULL,
-    content_hash        TEXT NOT NULL,
-    chunk_index         INTEGER NOT NULL,
-    content             TEXT NOT NULL,
-    embedding           vector(1536),
-    indexed_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (owner_id, notion_page_id, chunk_index)
-  );
-
-  CREATE INDEX idx_private_notion_owner_page
-    ON private_notion_knowledge_vectors(owner_id, notion_page_id);
-  CREATE INDEX idx_private_notion_embedding
-    ON private_notion_knowledge_vectors
-    USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-
-  REVOKE ALL ON private_notion_knowledge_vectors FROM anon, authenticated;
+- **用途**：保存 Notion 专用项目/实习/经历数据库的私有检索分块。ES 是可从 Notion 重建的派生缓存，不是业务真源；MySQL 不保存 chunk 正文。
+- **索引 alias**：写入/读取使用 `private_notion_chunks_current`；实际物理索引使用版本名 `private_notion_chunks_v1`，重建后通过 alias 原子切换。
+- **Elasticsearch 8.x mapping**：
+  ```json
+  {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "analysis": {
+        "analyzer": {
+          "private_notion_zh": { "type": "custom", "tokenizer": "ik_max_word" },
+          "private_notion_search": { "type": "custom", "tokenizer": "ik_smart" }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "owner_id": { "type": "keyword" },
+        "notion_database_id": { "type": "keyword" },
+        "notion_page_id": { "type": "keyword" },
+        "page_title": {
+          "type": "text", "analyzer": "private_notion_zh", "search_analyzer": "private_notion_search",
+          "fields": { "keyword": { "type": "keyword" } }
+        },
+        "page_url": { "type": "keyword", "index": false },
+        "last_edited_time": { "type": "date" },
+        "content_hash": { "type": "keyword" },
+        "chunk_index": { "type": "integer" },
+        "content": { "type": "text", "analyzer": "private_notion_zh", "search_analyzer": "private_notion_search" },
+        "embedding": { "type": "dense_vector", "dims": 1536, "index": true, "similarity": "cosine" },
+        "indexed_at": { "type": "date" },
+        "index_version": { "type": "keyword" }
+      }
+    }
+  }
   ```
-- **RPC 约束**：新增 `match_private_notion_knowledge(owner_id, query_embedding, match_threshold, match_count)`；函数必须在 SQL 内过滤 `owner_id`，不得复用公开 `match_knowledge`。
-- **幂等键**：`id = interview-notion:<owner_id>:<notion_page_id>:<chunk_index>`；页面 `last_edited_time` 或 `content_hash` 变化时替换该页全部 chunk。
-- **环境变量**：新增 `NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`；复用服务端 `NOTION_TOKEN`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY` 和 embedding 配置。
+- **文档 ID**：`interview-notion:<owner_id>:<notion_database_id>:<notion_page_id>:<chunk_index>`，服务端生成，保证 bulk upsert 幂等。
+- **隔离约束**：每次 BM25、kNN 或混合检索都必须硬过滤 `owner_id` 和 `notion_database_id`；ES 不对浏览器开放，不复用公开索引或公开查询接口。
+- **检索约束**：第一版使用 BM25 + dense vector 混合检索，优先采用 ES RRF；返回结果必须再次经过 citation allowlist，模型不能覆盖页面标题和 URL。
+- **同步约束**：页面 `last_edited_time` 或 `content_hash` 变化时，先按 owner/database/page 删除旧 chunk，再 bulk 写入新 chunk；页面删除必须删除其全部 chunk。`index_version` 变化时缓存失效。
+- **降级约束**：ES 或 embedding 不可用时返回 `unavailable` 或使用最近私有索引，不得查询公开 `knowledge_vectors`。
+- **环境变量**：`NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`、`NOTION_TOKEN`、`ELASTICSEARCH_URL`、`ELASTICSEARCH_API_KEY`、`ELASTICSEARCH_INDEX_ALIAS` 和 embedding provider 配置。当前用户确认的候选 database ID 由本地环境变量注入，不写入仓库。
 
 ## 变更记录
 
@@ -818,3 +957,7 @@
 | 2026-07-07 | 补充建议语义分流：新增 `goal_update` / `plan_update` 建议类型，明确计划 > 目标 > 画像的分类优先级和写入边界 | Stage 12 语义分流设计补充 |
 | 2026-07-10 | 补充 Day 10 图谱同步 metadata 约定：不新增表，使用 `source/sourceId/goalId/planId/taskId/syncSource` 记录系统同步来源，并冻结任务资料节点 slug 与 `recommended_resource` 边来源字段 | 支撑 `integrity` / `sync` 幂等修复当前目标图谱缺口 |
 | 2026-07-14 | 冻结 Stage 13 面试复盘三张 MySQL 表、`knowledge_suggestion` 来源扩展和 Supabase 私有 Notion 向量索引 | 支撑文档复盘、页面级来源追溯和待确认学习行动闭环 |
+| 2026-07-19 | 将 Stage 13 私有派生索引从 Supabase/pgvector 切换为 Elasticsearch 8.x + IK；冻结 mapping、alias、混合检索、owner/database 隔离和幂等文档 ID | 用户确认需要中文分词、BM25 + 向量混合检索和后续排序扩展 |
+| 2026-07-21 | 冻结 `interview_review_run` 运行追踪表；只存脱敏检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料或 prompt | 补齐 Stage 13 trace Gate E |
+| 2026-07-20 | 重冻 `resume_document`、SQLite `memory_vectors.resume_chunk`、简历替换清理和逐题/整场 0-10 评分字段 | 简历独立长期维护，按题检索上下文，旧契约不得继续实现 |
+| 2026-07-21 | 增加面试问题分类与可编辑来源字段；分析结果记录检索状态和个人证据使用状态 | 支持首次模型分类、用户校正，以及普通八股命中个人资料时仍禁止生成个人 citation |

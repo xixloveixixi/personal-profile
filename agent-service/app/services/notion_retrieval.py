@@ -271,8 +271,7 @@ def _extract_page_title(page: Mapping[str, Any]) -> str:
         if not isinstance(title_fragments, list):
             raise _NotionProviderError("invalid_page_title")
         title = "".join(_extract_rich_text(fragment) for fragment in title_fragments).strip()
-        if title:
-            return title
+        return title or "Untitled"
     raise _NotionProviderError("missing_page_title")
 
 
@@ -443,6 +442,7 @@ class NotionRetriever(Protocol):
         notion_database_id: str,
         query: str,
         top_k: int = 5,
+        query_embedding: Sequence[float] | None = None,
     ) -> NotionRetrievalResult:
         ...
 
@@ -468,6 +468,7 @@ class FixtureNotionRetriever:
         notion_database_id: str,
         query: str,
         top_k: int = 5,
+        query_embedding: Sequence[float] | None = None,
     ) -> NotionRetrievalResult:
         if not self._available:
             return NotionRetrievalResult.unavailable()

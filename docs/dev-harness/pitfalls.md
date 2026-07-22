@@ -1,4 +1,98 @@
 # 研发 Harness 踩坑记录
+
+## 真实 DeepSeek 报告成功落库不代表逐题字段完整
+
+### 场景
+
+真实 DeepSeek 可以返回合法 JSON、正确的题目 ID、可读 finding 和可执行的 pending action，因此 Go 状态机会将报告标记为 `completed`；但模型仍可能省略逐题的独立理解判断、优点、缺点和遗漏关键点。兼容层用默认值补齐后，报告表面成功，语义质量却不一定满足产品要求。
+
+### 解决方案
+
+- 把“JSON 合法并可落库”和“逐题语义字段完整”作为两类验收指标分别记录。
+- 保留默认值提示，不能把缺失内容伪装成模型判断。
+- 后续优先在 prompt / schema / repair 中要求每题都输出 `understanding`、`strengths`、`weaknesses` 和 `missingKeyPoints`，并为真实返回增加非空断言。
+- action 进入 `pending` 只证明建议可保存，不证明 accept payload 已能正确映射到学习目标、计划和任务；accept 必须另做在线验收。
+
+### 下次如何避免
+
+真实 LLM 回归至少同时检查：状态机完成、逐题必填语义字段、citation allowlist、finding 可读性、action payload 规范以及 action accept 事务结果；不要只看 `status=completed`。
+
+## 历史复盘报告不能按新字段假设渲染
+
+### 场景
+
+复盘详情页升级逐题评分、优缺点和改进建议后，历史 `report_payload` 仍可能只保存旧版 `summary/findings/keyPoints`。前端如果把缺失的 `score` 默认成 `0.0`，会把“没有评分”误显示成“零分”；Markdown 也可能把同一套逐题内容与新结构化区域重复展示。
+
+### 原因
+
+报告结果是持久化快照，前端字段升级不会回填历史 JSON；旧 Agent 输出还可能通过兼容层正常落库，因此“请求成功”不代表历史字段已经补齐。
+
+### 解决方案
+
+- 对历史 Markdown 在展示层截断逐题段落，保留下方结构化逐题区域作为唯一交互入口。
+- 缺少数值字段时展示“未评分”，不伪造默认分数。
+- 新报告在 Agent 和 Go 两层校验逐题语义字段；旧格式只补充明确的缺失说明，不能冒充模型判断。
+
+### 下次如何避免
+
+任何报告字段升级都同时检查：新报告契约、历史快照渲染、空字段语义和重新分析路径；不要用 UI 默认值掩盖历史数据版本差异。
+## 真实 LLM 接入时不能把确定性分析当静默 fallback
+
+### 场景
+
+面试复盘原先用确定性规则生成评分和报告；接入 DeepSeek 后，如果模型失败仍继续返回规则评分，用户无法区分真实模型分析和降级结果。
+
+### 原因
+
+第一阶段文档解析允许回退到确定性 parser，但第二阶段输出的是带评分、个人证据和行动建议的判断，静默回退会造成产品语义和验收结果不真实。
+
+### 解决方案
+
+只在 Agent 内对结构化 JSON 做一次 repair。两次都失败就抛出明确错误，由 Go 现有分析状态机保存 `failed/analysis`，并允许基于草稿 retry；确定性分析函数只保留为显式 legacy 实现，不进入默认路径。
+
+### 下次如何避免
+
+区分“输入解析降级”和“模型判断降级”：前者可以回退 parser，后者必须失败可见、可重试。
+
+## 真实 LLM 的 finding 标识和 action payload 必须做语义校验
+
+### 场景
+
+真实 DeepSeek 曾返回 f1、f2 一类序号 finding，以及没有可执行内容的空训练行动。仅做 JSON/Pydantic 校验会让这些数据进入报告或 pending action，用户看到的发现不可读，确认后的行动也无法稳定写入学习计划。
+
+### 原因
+
+结构合法不等于语义可执行：fingerprint 需要跨重试保持稳定并能对应同一个观察，goal_update / plan_update 还必须满足后端确认事务所需的 payload 结构。
+
+### 解决方案
+
+- prompt 明确禁止序号型标识，要求 finding 标题、观察和新发现使用可读描述。
+- 兼容已知旧形状时，把旧 id 映射为基于语义文本的稳定 fingerprint，并把 newFindings 中的占位标识转换为观察描述。
+- Agent 对 action payload 做字段白名单和必填字段校验；Go repository 在落库前再次校验描述、来源、状态和任务标题。
+- 任一语义校验失败只允许一次 repair；repair 仍失败则进入可见的 failed/analysis，不创建不可执行 pending action。
+
+### 下次如何避免
+
+真实模型验收不能只断言 HTTP 200、JSON 可解析或 session completed；至少要检查 finding 是否可读、重试前后 fingerprint 是否稳定、action payload 是否能通过 accept 校验并生成正式学习数据。
+
+## LLM 引用必须是 source key，元数据由服务端补齐
+
+### 场景
+
+复盘模型需要引用简历和 Notion 证据，但模型可能生成伪造 URL、页面 ID 或跨题引用。
+
+### 原因
+
+把完整引用元数据交给模型会扩大隐私暴露和信任边界，且难以验证引用是否属于当前题目。
+
+### 解决方案
+
+服务端按题检索后建立 citation allowlist，只把 source key、证据文本和允许的 key 发送给模型。模型只返回 key；Agent 和 Go 再校验题目 ID、key、finding/action 证据，最终的标题、URL、Notion 页面元数据始终从服务端 allowlist 生成。
+
+### 下次如何避免
+
+任何 RAG 输出都采用“模型选 key，服务端解析元数据”的两段式引用协议。
+
 ## 索引
 - 流程类：范围控制、学习发散、文档同步、阶段切换标题、Gate C 勾选权、多 Track 当前阶段游标、subagent 漏路由注册、全局接线漏检
 - Go 工程：go.mod 位置、GOPROXY、response 包
@@ -704,6 +798,12 @@ about 时间线已经完成数据库化，但首轮清理时只看到了 `timeli
 
 本地浏览器验收阶段保持 dev server 单实例；需要跑生产构建时，构建完成后重新启动 dev server，或为 build/dev 使用隔离的构建目录。
 
+### 2026-07-21 复现补充：IPv6/IPv4 listener 和 standalone 产物也会放大误判
+
+- 多个本地 Next 进程可能分别监听 `localhost` 的 IPv6 和 `127.0.0.1` 的 IPv4；浏览器使用 `localhost` 时可能命中旧进程，而 curl 使用 `127.0.0.1` 命中新进程，造成“curl 200、浏览器 chunk 404/500”的假象。
+- `output: 'standalone'` 项目不能用 `next start` 代替最终运行方式；本地模拟部署应使用 `.next/standalone/server.js`，并把 `.next/static`、`public` 复制到 standalone 目录。
+- 验收顺序固定为：停止当前工作区所有 dev 进程 → 移走损坏的 `.next` 生成目录 → `npm run build` → 补齐 standalone 静态目录 → 用同一个 `127.0.0.1` listener 做 HTTP 和浏览器验证。
+
 ## brainstorming 临时视觉草图目录未忽略导致 git 状态污染
 
 ### 场景
@@ -1277,3 +1377,305 @@ AI Coach 早期的 `/api/chat` 把 LangGraph 运行、SSE 输出和客户端长�
 ### 下次如何避免
 
 Python 依赖变更后，把“导入验证 + 服务重启 + health + 真实接口”作为一个连续步骤；不要只看单元测试通过就认为已启动服务生效。
+## 面试复盘 action 与知识图谱建议混用会破坏确认边界
+
+### 场景
+
+Stage 13 需要把候选待加强项接回学习训练，但用户不希望它变成未经确认的长期事实或图谱节点。若直接复用 Stage 12 的 `knowledge_suggestion`，后续很容易把复盘观察、知识上下文和正式学习数据混在同一条 accept 路径里。
+
+### 解决方案
+
+- 使用独立的 `interview_review_action` 保存复盘专用 pending 行动。
+- `report.findings[]` 只保留带证据的候选观察；只有用户确认 action 后，事务才写 `learning_goal` / `learning_plan` / `learning_task`。
+- action accept 不调用任何知识图谱同步或节点/关系写入。
+- 下一次复盘根据新的回答证据重新判断，不因任务完成自动改变历史 finding 状态。
+
+### 下次如何避免
+
+在设计 AI 输出时先分开“观察、待执行行动、正式事实”三层，并为不同确认边界使用不同存储和事务入口；看到已有建议表时，先检查它是否承担了不相容的业务语义。
+
+## Go JSON payload 进入数据库前必须覆盖 map 数字类型
+
+### 场景
+
+复盘 action 的 payload 经过 `encoding/json` 解析后，数字默认是 `float64`，但测试或内部调用也可能直接传入 `int`、`int64` 或 `uint64`。只处理一种数字类型会导致 `goalId`、priority 等字段在不同调用路径下行为不一致。
+
+### 解决方案
+
+- 统一在 action repository 中做严格的数字转换和正数校验。
+- 对 `goalId` 明确 owner 条件查询；不能只凭客户端传入 ID 写入计划。
+- 对 payload 做字段白名单和必填字段校验后，才进入事务写入。
+
+### 下次如何避免
+
+为 map-based JSON payload 同时准备 HTTP 解码测试和直接函数调用测试，并覆盖未知字段、类型错误、越权 ID、重复 action 和空 payload。
+
+## 候选待加强项为空时不应出现训练行动
+
+### 场景
+
+面试复盘报告没有生成 `candidate` finding，详情页自然显示“暂无训练行动”，用户也不会看到确认/拒绝按钮。这不是前端漏渲染，而是报告没有进入待确认行动分支。
+
+### 原因
+
+`interview_review_action` 是由 Agent 的 `report.findings[]` 和 `suggestions[]` 一起生成的。没有候选观察时，后端不应创建 pending action，更不能让前端凭空生成确认操作。
+
+### 解决方案
+
+- 验收确认/拒绝时，测试回答必须明确触发候选观察，或使用专门的固定测试 fixture。
+- 先检查详情接口的 `report.findings`，再检查 `actions`，不要只看页面按钮。
+- 页面空状态要明确说明本次没有需要确认的训练行动。
+
+### 下次如何避免
+
+验收脚本拆成两个用例：一个验证“无候选项 → 空状态”，另一个验证“candidate → pending action → accept/reject”。
+
+## 浏览器文件上传能力需要先探测
+
+### 场景
+
+Stage 13 浏览器验收需要在复盘新建页选择 `.pdf` / `.docx` / `.md` / `.txt`。此前使用的 in-app browser 会话无法向原生 file chooser 注入本地文件，但当前运行时文档提供了 `waitForEvent("filechooser")` 和 `chooser.setFiles(...)`，能力会随运行时/会话变化，不能只依据历史记录判断阻塞。
+
+### 解决方案
+
+- 用 Agent parser 测试和真实 parse API 验证四种格式及非法输入边界。
+- 用 Go + Agent 联调验证上传解析后的草稿、分析、报告和 action 闭环。
+- 浏览器部分继续验收列表、报告、来源链接、参考答案和 action 空状态；不要把 API 证据伪装成浏览器上传证据。
+- 进入 Gate E 前先读取当前浏览器的上传能力文档，并用脱敏 fixture 做一次真实 chooser 注入；若能力确实不可用，再拆分为 API/服务闭环与浏览器详情闭环。不要把 API 证据伪装成浏览器上传证据，也不要绕过浏览器安全限制。
+
+### 下次如何避免
+
+在 Stage 13 进入浏览器 Gate E 前，先确认浏览器支持 file chooser 和本地文件传输，再启动“上传 → 解析 → 校正”脚本；不要假设不同会话的能力一致。
+
+## Next 类型检查不能和 build 并行运行
+
+### 场景
+
+`npm run type-check` 会读取 `.next/types/**/*.ts`，而 `npm run build` 会清理并重新生成 `.next`。两者并行执行时，type-check 可能在生成过程中读取到缺失的路由类型文件，产生误报。
+
+### 解决方案
+
+先等待 `npm run build` 完成，再单独执行 `npm run type-check`；不要把两条命令并行作为前端验收证据。
+
+## Elasticsearch 混合检索的 owner 过滤不能只放在 BM25 分支
+
+### 场景
+
+私有 Notion 索引切换到 Elasticsearch 后，查询同时包含 BM25 和 kNN 两条检索分支。若只在 standard/BM25 查询中添加 `owner_id` / `notion_database_id` 过滤，kNN 分支仍可能召回其他 owner 或公开索引中的文档。
+
+### 解决方案
+
+- `owner_id + notion_database_id` 必须同时出现在 standard retriever 和 kNN retriever 的 filter 中。
+- provider 解析 `_source` 时再次校验 owner/database，发现 scope mismatch 直接 fail closed。
+- index alias 由服务端配置，拒绝公开 `knowledge_vectors` alias 和带路径的动态 index 参数。
+- Elasticsearch 只作为可重建检索缓存，命中结果仍需经过 citation allowlist；ES 不可用时不能回退公开知识库。
+
+### 下次如何避免
+
+为每种检索模式分别断言查询 body 的隔离条件，并增加“其他 owner 命中 → unavailable/不泄漏”的测试；不要只测试最终返回结果，因为过滤条件缺失可能被当前 fixture 数据掩盖。
+
+## Docker Compose 中的 ES profile 不应让默认离线开发被基础设施绑死
+
+### 场景
+
+Stage 13 的默认 Agent 测试和本地开发仍依赖 fixture，但 ES/IK 镜像需要额外下载、较大内存和独立数据卷。如果把 ES 直接设为默认服务，网络或 Docker 不可用时会阻塞 MySQL、Go 和 Agent 的基础验证。
+
+### 解决方案
+
+- Elasticsearch 使用 opt-in `es` Compose profile；默认 `docker compose up` 保持 fixture fallback。
+- `ELASTICSEARCH_ENABLED` 默认 `false`，只有显式配置 URL 和启用开关后 Agent 才切换 retriever。
+- IK 插件在专用 Dockerfile 构建阶段安装；基础镜像或插件下载失败必须让构建失败，不能静默使用不匹配的 analyzer。
+- 记录“Compose 配置通过”和“镜像/IK 实际启动通过”是两种不同证据。
+
+### 下次如何避免
+
+先跑 `docker compose config` 和 profile 静态检查，再单独验证镜像拉取、插件安装、`_cluster/health`、analyzer 和 mapping；网络失败时保留离线测试证据，不把静态配置当作运行验收。
+
+## Elasticsearch 基础镜像和 IK 插件是两条独立下载链路
+
+### 场景
+
+Elasticsearch 基础镜像成功拉取后，Dockerfile 仍可能因为 IK 插件 URL 不存在而构建失败。`release.infinilabs.com` 根目录可访问，不代表具体插件文件路径正确。
+
+### 原因
+
+IK 官方发布目录使用 `analysis-ik/stable/` 目录，并以 `elasticsearch-analysis-ik-<version>.zip` 命名文件；将版本号误放在目录位置会得到 404。基础镜像的 Registry/CDN 下载和插件 ZIP 下载也可能经过不同的网络节点，必须分别验证。
+
+### 解决方案
+
+- 基础镜像使用固定 Elasticsearch 版本并记录 digest。
+- IK 插件使用官方 `https://release.infinilabs.com/analysis-ik/stable/elasticsearch-analysis-ik-${IK_VERSION}.zip` 路径。
+- 构建成功后仍需验证 `/_cat/plugins`、`/_cluster/health` 和 `/_analyze`，不能只看 Docker build 成功。
+
+### 下次如何避免
+
+修改 ES 版本时，先检查官方 IK stable 目录是否存在同版本 ZIP，再执行镜像构建；将“镜像拉取通过”和“插件安装/运行通过”作为两个独立验收点。
+
+## Bash 严格模式下不要展开可能为空的认证参数数组
+
+### 场景
+
+私有 Elasticsearch bootstrap 使用 `set -u`，当本地没有 `ELASTICSEARCH_API_KEY` 时，直接展开空数组会触发 `unbound variable`，导致首次创建在真正请求 ES 前失败。
+
+### 解决方案
+
+将认证参数封装为 `curl_request` 函数：有 API key 时追加 Authorization header，没有时直接调用 curl；不要依赖空数组展开。
+
+### 下次如何避免
+
+对无 API key 和有 API key 两条启动路径都执行 dry-run/真实请求测试，并在启用 `set -u` 的脚本中避免展开可能未初始化或为空的数组。
+
+## Elasticsearch mapping 幂等比较要忽略服务端派生字段
+
+### 场景
+
+使用相同 mapping 创建 dense vector 后，Elasticsearch 会在返回 mapping 中补充 `embedding.index_options`。直接比较整段 JSON 会让第二次 bootstrap 误报 mapping 不一致。
+
+### 解决方案
+
+用 jq 做结构化比较，并只删除 Elasticsearch 自动派生的 `index_options` 后与仓库 mapping 比较；业务字段、维度、相似度和 analyzer 仍严格校验。
+
+### 下次如何避免
+
+幂等脚本不能用原始 JSON 字符串比较服务端响应；先区分契约字段和服务端派生字段，再为“首次创建 + 重复执行”各跑一次真实验收。
+
+## Notion 增量同步必须把删除页面与未变页面分开
+
+### 场景
+
+同步 provider 返回当前页面集合，而 ES writer 需要同时处理新增/变更页面和已经从 Notion 消失的页面。若直接把所有现有 chunks 重写，会放大 bulk 写入并破坏增量语义；若只处理返回页面，则会遗留已删除页面的 chunks。
+
+### 解决方案
+
+编排层用 owner/database scope 下的现有 page IDs 减去本次 provider 返回的 page IDs，得到 delete-only 集合；只把 created/updated page 的 chunks 和删除集合交给 writer。skipped 页面不调用 writer。
+
+### 下次如何避免
+
+为新增、内容变化、未变化、页面删除和 provider scope mismatch 分别测试，并确认没有变化时不会发送 delete 或空 bulk。
+
+## Notion 合法的空标题页面不能阻断整批同步
+
+### 场景
+
+真实 Notion database 的 title 属性可能存在，但 title 数组为空。若把“标题为空”和“标题属性缺失/结构非法”都视为解析错误，会让单个未命名页面使整个 database fetch fail-closed，阻断其余页面同步。
+
+### 解决方案
+
+- title 属性存在且结构合法但没有文本时，使用稳定的 `Untitled` fallback，继续保留页面 ID、URL、编辑时间和正文。
+- title 属性缺失或 title 字段不是数组时仍 fail-closed，避免把格式错误响应伪装成有效页面。
+- 用离线 transport 测试覆盖空标题页面，再用真实 database fetch 验证实际响应形状。
+
+### 下次如何避免
+
+真实 Notion 验收先统计页面属性形状和空标题数量，再区分“合法空值兼容”与“非法响应拒绝”；不要因为一个空展示字段丢弃整批私有知识。
+
+## Elasticsearch snapshot 分页必须防止重复游标和重复 chunk
+
+### 场景
+
+跨进程增量同步需要从 ES 重建当前 owner/database scope 的 chunks。仅使用 `search_after` 不能保证响应一定前进；异常 transport、错误 sort 或重复文档可能让同步死循环或把同一 chunk 多次交给 chunker。
+
+### 解决方案
+
+- 查询固定 `owner_id + notion_database_id` scope，并按 `notion_page_id + chunk_index` 排序。
+- 每页使用最后 hit 的 sort 值作为 `search_after`；下一页 token 不严格前进时直接 fail closed。
+- 对 `(page_id, chunk_index)` 去重键做整次 snapshot 校验，重复时拒绝整批快照，不返回部分结果。
+- 同步编排边界再次校验 reader 返回的每个 chunk 的 owner/database，避免可替换 reader 绕过隔离。
+
+### 下次如何避免
+
+增量同步的 ES 读取测试至少覆盖空 scope、超过一页分页、重复 chunk、scope mismatch、非法 sort 和 transport 异常；不要只验证第一页能读到数据。
+
+## 本地确定性 embedding 只能作为链路占位
+
+### 场景
+
+为了先验证私有 Notion chunk -> dense vector -> kNN/RRF -> analyze 全链路，可以使用本地 feature hashing 生成 1536 维向量。但这种向量不具备真正的语义理解能力，不能把“检索命中”误判为最终 embedding 质量达标。
+
+### 解决方案
+
+- provider 使用标准库稳定哈希，不调用外部服务，不把私有正文出境。
+- 固定算法版本、维度和归一化规则；算法变化必须重新回填索引。
+- 先验收写入维度、query embedding、owner/database 过滤、citation allowlist 和 analyze 状态，再单独评估真实 embedding 召回质量。
+- 后续 Alibaba provider 只替换 provider，不改变同步器、writer、retriever 和 citation 边界。
+
+### 下次如何避免
+
+链路稳定前不要同时更换分块策略和 embedding 模型；真实 provider 切换时记录模型、维度、版本和私有数据出境范围，并对同一 eval set 做前后对比。
+
+## Elasticsearch RRF 需要保留 license 兼容 fallback
+
+### 场景
+
+Elasticsearch 8.15 本地节点可以支持 dense vector 和 top-level query + knn，但当前 license 对 Reciprocal Rank Fusion 返回 HTTP 403。若只实现 RRF，向量已经写入成功但真实检索会整体 unavailable。
+
+### 解决方案
+
+- RRF 仍作为生产首选，保持标准查询和 kNN 分支的过滤契约。
+- 仅识别明确的 RRF license 403 时降级到 top-level query + knn hybrid。
+- 普通网络错误、非法响应、scope mismatch 不做宽泛 fallback，继续 fail-closed。
+
+### 下次如何避免
+
+本地 ES 验收同时测试 RRF、license fallback 和错误 scope；不要用离线 fake transport 的 RRF 通过结果替代真实节点能力检查。
+
+## Agent 的 Notion 配置不会自动读取根目录 `.env.local`
+
+### 场景
+
+根目录 `.env.local` 中存在真实 Notion 配置，但 Agent 的 `Settings` 配置文件是 `agent-service/.env`。如果只启动 Agent 而不显式导出变量，服务会继续使用 `fixture-private`、关闭 Elasticsearch，并导致真实 API E2E 实际走 fixture 或不可用分支。
+
+### 解决方案
+
+启动真实验收会话时显式设置 `NOTION_TOKEN`、`NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`、`ELASTICSEARCH_ENABLED=true`、`ELASTICSEARCH_URL`、`ELASTICSEARCH_INDEX_ALIAS`、`EMBEDDING_PROVIDER` 和内部服务 token；验收前只检查“已设置/未设置”或非敏感配置名，不输出 token。
+
+### 下次如何避免
+
+把“Agent 实际生效环境”作为启动后的第一项验收：检查 `/health`、读取非敏感配置状态，并用真实 ES citation 的 `knowledgeStatus=fresh` 证明运行时没有误用 fixture。
+
+## Hybrid 检索不能把 dense 随机近邻直接当作个人证据
+
+### 场景
+
+Elasticsearch 的 kNN 查询在有 owner/database 过滤时仍会返回最相近的若干文档；即使问题与个人经历无关，也可能得到非空结果。若分析器只判断返回列表是否为空，就会把随机近邻生成成 Notion citation，并把个人证据状态误判为 `supported`。
+
+### 解决方案
+
+在进入 RRF 或 top-level hybrid 前先执行同 scope 的 BM25 lexical gate，并要求 `minimum_should_match=30%`；没有词法候选时直接返回 `no_match`，不发起 dense 检索。正例仍需通过 gate 后再由 hybrid 排序，citation allowlist 继续只接受检索层返回的页面元数据。
+
+### 下次如何避免
+
+真实验收至少包含一条确定命中的个人经历问题和一条明显无关问题，分别断言 Notion citation 与 `missing + ai_general`；不要只用“HTTP 200 + hits 非空”证明 RAG 命中质量。
+
+## 不要把 TechSpar 的交互式音频编排迁入一次性文档复盘
+
+## 契约重冻后必须同步清理示例和旧字段
+
+### 场景
+
+Stage 13 的 API/schema 可能已经重冻，但示例 DTO、旧注释或旧字段仍保留“无数值评分”“每次复盘上传简历”等描述，subagent 会按错误示例继续实现。
+
+### 解决方案
+
+- 重冻时同时检查示例 JSON、接口参数表、DDL 注释、Gate B 和变更记录。
+- 简历独立资源必须从 parse multipart 中移除，并在契约中明确 resume_document 与 resume_chunk 的 owner/version 清理边界。
+- 评分字段必须在 API 示例、MySQL JSON schema 和 Agent 结构化输出中保持同名。
+
+### 下次如何避免
+
+契约变更后先用 `rg` 搜索旧关键词，再运行 `git diff --check` 和 `npm run harness:check`；只有两份契约、阶段计划和 progress-log 一致后才开始写业务代码。
+
+### 场景
+
+TechSpar 同时包含录音、说话人识别、语音转写、模拟面试和多轮 Agent 编排。当前产品只接收一份自由格式的面试问答文本，因此直接迁移双人/单人模式或 LangGraph 交互流程会扩大输入、状态和验收范围，也会把不需要的实时能力带入一次性批处理。
+
+### 解决方案
+
+- 只复用创建持久化 session、异步任务、前端轮询、失败重试/stale task 恢复和结构化 JSON 阶段契约。
+- 保留原话证据、简历/Notion 按题检索、评分理由以及画像 `ADD / UPDATE / IMPROVE / NOOP` 合并思路。
+- Agent 只产生结构化候选发现和 pending 行动；Go 后端负责文件校验、owner 隔离、幂等、状态机、事务和最终确认写入。
+- 当前一次性 pipeline 不引入 LangGraph；只有未来出现多轮追问或长流程中断恢复需求时再重新评估。
+
+### 下次如何避免
+
+先按“文档提取 → 自由文本 Q&A 校正 → 简历/Notion 检索 → 逐题分析 → 整体总结 → pending 行动”的最小闭环冻结 API/schema，再评估是否存在足够复杂的交互状态需要图编排；不要因为参考项目使用了 Agent 图就复制其全部运行时模型。

@@ -2,6 +2,7 @@ import unittest
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
@@ -13,6 +14,7 @@ from app.services.interview_parser import (
     parse_uploaded_material,
     temporary_material,
 )
+from app.services.interview_llm import DeepSeekInterviewLLMParser, try_llm_parse
 
 
 def make_docx(*paragraphs: str) -> bytes:
@@ -68,6 +70,20 @@ def make_pdf(*lines: str) -> bytes:
 
 
 class InterviewParserTests(unittest.TestCase):
+    def setUp(self) -> None:
+        class OfflineParser:
+            def parse(self, text):
+                raise RuntimeError("offline parser test")
+
+        self._llm_patch = patch(
+            "app.services.interview_llm.build_interview_llm_parser",
+            return_value=OfflineParser(),
+        )
+        self._llm_patch.start()
+
+    def tearDown(self) -> None:
+        self._llm_patch.stop()
+
     def test_parse_txt_question_answer(self) -> None:
         result = parse_interview_material(
             b"Question: What is idempotency?\nAnswer: It prevents duplicate effects.",
@@ -160,6 +176,38 @@ class InterviewParserTests(unittest.TestCase):
     def test_uploaded_material_uses_cleanup_boundary(self) -> None:
         result = parse_uploaded_material(b"Q: x\nA: y", "answers.txt")
         self.assertEqual(result["questions"][0]["answer"], "y")
+
+    def test_llm_parser_accepts_structured_json(self) -> None:
+        class FakeResponse:
+            content = '{"questions":[{"sortOrder":1,"question":"为什么用幂等键？","answer":"避免重复副作用。"}]}'
+
+        class FakeLLM:
+            def invoke(self, messages):
+                self.messages = messages
+                return FakeResponse()
+
+        parser = DeepSeekInterviewLLMParser(llm=FakeLLM())
+        result = parser.parse("面试官：为什么用幂等键？候选人：避免重复副作用。")
+        self.assertEqual(result[0]["question"], "为什么用幂等键？")
+
+    def test_llm_parser_failure_returns_none_for_fallback(self) -> None:
+        class FailingParser:
+            def parse(self, text):
+                raise ValueError("invalid json")
+
+        self.assertIsNone(try_llm_parse("free text", FailingParser()))
+
+    def test_upload_parser_uses_llm_result_before_deterministic_parser(self) -> None:
+        class FakeParser:
+            def parse(self, text):
+                return [{"sortOrder": 1, "question": "自由问题", "answer": "自由回答"}]
+
+        result = parse_interview_material(
+            b"Q: deterministic\nA: fallback",
+            "answers.txt",
+            llm_parser=FakeParser(),
+        )
+        self.assertEqual(result["questions"][0]["question"], "自由问题")
 
 
 if __name__ == "__main__":

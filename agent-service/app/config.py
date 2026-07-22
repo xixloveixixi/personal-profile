@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
     # DeepSeek API
-    deepseek_api_key: str = "sk-d2769dba27974b9b9ab2faebb89d613f"
+    deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     deepseek_model: str = "deepseek-chat"
 
@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     elasticsearch_url: str = ""
     elasticsearch_api_key: str = ""
     elasticsearch_index_alias: str = "private_notion_chunks_current"
+    embedding_provider: str = "local_deterministic"
+    resume_storage_root: str = "storage/resumes"
+    resume_vector_db_path: str = "storage/memory_vectors.sqlite3"
 
     # CORS
     cors_allowed_origins: List[str] = Field(

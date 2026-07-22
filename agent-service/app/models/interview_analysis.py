@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class InterviewAnalysisModel(BaseModel):
@@ -13,11 +13,31 @@ class InterviewAnalysisModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class InterviewRunTraceSummary(InterviewAnalysisModel):
+    question_count: int = Field(default=0, alias="questionCount", ge=0)
+    hit_count: int = Field(default=0, alias="hitCount", ge=0)
+    no_match_count: int = Field(default=0, alias="noMatchCount", ge=0)
+    unavailable_count: int = Field(default=0, alias="unavailableCount", ge=0)
+    citation_count: int = Field(default=0, alias="citationCount", ge=0)
+    phase: str = ""
+    llm_calls: int = Field(default=0, alias="llmCalls", ge=0)
+    tokens_used: Optional[int] = Field(default=None, alias="tokensUsed", ge=0)
+    duration_ms: int = Field(default=0, alias="durationMs", ge=0)
+    prompt_version: str = Field(default="", alias="promptVersion")
+
+
 class InterviewAnalyzeQuestionInput(InterviewAnalysisModel):
     question_id: int = Field(alias="questionId")
     sort_order: int = Field(alias="sortOrder")
     question: str
     answer: str
+    question_type: Literal[
+        "project_experience",
+        "internship_experience",
+        "general_technical",
+        "mixed",
+    ] = Field(default="general_technical", alias="questionType")
+    question_type_source: Literal["model", "user"] = Field(default="model", alias="questionTypeSource")
 
 
 class InterviewResumeSummaryPayload(InterviewAnalysisModel):
@@ -27,6 +47,7 @@ class InterviewResumeSummaryPayload(InterviewAnalysisModel):
 
 
 class InterviewAnalyzeRequest(InterviewAnalysisModel):
+    run_id: Optional[str] = Field(default=None, alias="runId", max_length=96)
     owner_id: int = Field(alias="ownerId")
     review_id: int = Field(alias="reviewId")
     title: str
@@ -45,23 +66,73 @@ class InterviewReportBullet(InterviewAnalysisModel):
     citation_keys: List[str] = Field(default_factory=list, alias="citationKeys")
 
 
+class InterviewFinding(InterviewAnalysisModel):
+    fingerprint: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=128)
+    observation: str = Field(min_length=1)
+    evidence_question_ids: List[int] = Field(default_factory=list, alias="evidenceQuestionIds")
+    evidence_citation_keys: List[str] = Field(default_factory=list, alias="evidenceCitationKeys")
+    status: Literal["candidate"] = "candidate"
+
+
 class InterviewReportPayload(InterviewAnalysisModel):
+    average_score: float = Field(default=0, alias="averageScore", ge=0, le=10)
     overall_summary: str = Field(alias="overallSummary")
+    report_markdown: str = Field(default="", alias="reportMarkdown")
+    expression_habits: List[str] = Field(default_factory=list, alias="expressionHabits")
+    thinking_strengths: List[str] = Field(default_factory=list, alias="thinkingStrengths")
+    thinking_weaknesses: List[str] = Field(default_factory=list, alias="thinkingWeaknesses")
+    historical_progress: List[str] = Field(default_factory=list, alias="historicalProgress")
+    persistent_problems: List[str] = Field(default_factory=list, alias="persistentProblems")
+    new_findings: List[str] = Field(default_factory=list, alias="newFindings")
+    findings: List[InterviewFinding] = Field(default_factory=list)
     strengths: List[InterviewReportBullet] = Field(default_factory=list)
     risks: List[InterviewReportBullet] = Field(default_factory=list)
     action_suggestion_ids: List[int] = Field(default_factory=list, alias="actionSuggestionIds")
 
 
 PersonalEvidenceStatus = Literal["supported", "conflict", "missing"]
+RetrievalStatus = Literal["hit", "no_match", "unavailable"]
+EvidenceUsage = Literal["used", "discarded", "not_applicable"]
 
 
 class InterviewQuestionAnalysisPayload(InterviewAnalysisModel):
+    score: float = Field(default=0, ge=0, le=10)
+    score_rationale: str = Field(default="", alias="scoreRationale")
+    answer_evidence: List[str] = Field(default_factory=list, alias="answerEvidence")
+    understanding: str = ""
+    strengths: List[str] = Field(default_factory=list)
+    weaknesses: List[str] = Field(default_factory=list)
+    improvement_advice: List[str] = Field(default_factory=list, alias="improvementAdvice")
+    missing_key_points: List[str] = Field(default_factory=list, alias="missingKeyPoints")
     summary: str
     findings: List[str] = Field(default_factory=list)
     improvement_framework: List[str] = Field(default_factory=list, alias="improvementFramework")
     key_points: List[str] = Field(default_factory=list, alias="keyPoints")
     evidence_citation_keys: List[str] = Field(default_factory=list, alias="evidenceCitationKeys")
     personal_evidence_status: PersonalEvidenceStatus = Field(alias="personalEvidenceStatus")
+    question_type: Literal[
+        "project_experience",
+        "internship_experience",
+        "general_technical",
+        "mixed",
+    ] = Field(default="general_technical", alias="questionType")
+    question_type_source: Literal["model", "user"] = Field(default="model", alias="questionTypeSource")
+    retrieval_status: RetrievalStatus = Field(default="no_match", alias="retrievalStatus")
+    evidence_usage: EvidenceUsage = Field(default="not_applicable", alias="evidenceUsage")
+
+    @model_validator(mode="after")
+    def validate_required_scoring_fields(self) -> "InterviewQuestionAnalysisPayload":
+        if not self.score_rationale.strip():
+            raise ValueError("scoreRationale must not be empty")
+        if not self.understanding.strip():
+            raise ValueError("understanding must not be empty")
+        if self.question_type == "general_technical":
+            if self.evidence_usage != "discarded":
+                raise ValueError("general_technical personal evidence must be discarded")
+            if any(key.startswith(("resume:", "notion:")) for key in self.evidence_citation_keys):
+                raise ValueError("general_technical personal citations are forbidden")
+        return self
 
 
 class InterviewAnalyzeQuestionResult(InterviewAnalysisModel):
@@ -83,9 +154,13 @@ class InterviewAnalysisCitation(InterviewAnalysisModel):
 
 
 class InterviewAnalysisSuggestion(InterviewAnalysisModel):
-    suggestion_type: Literal["weakness", "plan_update"] = Field(alias="suggestionType")
+    suggestion_type: Literal["goal_update", "plan_update"] = Field(alias="suggestionType")
+    finding_fingerprint: str = Field(default="", alias="findingFingerprint")
     title: str
     description: str
+    reason: str = ""
+    evidence_question_ids: List[int] = Field(default_factory=list, alias="evidenceQuestionIds")
+    evidence_citation_keys: List[str] = Field(default_factory=list, alias="evidenceCitationKeys")
     payload: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -98,9 +173,35 @@ class InterviewAnalyzeResponse(InterviewAnalysisModel):
     questions: List[InterviewAnalyzeQuestionResult]
     citations: List[InterviewAnalysisCitation] = Field(default_factory=list)
     suggestions: List[InterviewAnalysisSuggestion] = Field(default_factory=list)
+    trace: InterviewRunTraceSummary = Field(default_factory=InterviewRunTraceSummary)
+
+    @model_validator(mode="after")
+    def validate_citation_references(self) -> "InterviewAnalyzeResponse":
+        """Require every referenced source to be present in server-owned citations."""
+
+        citation_keys = [citation.source_key for citation in self.citations]
+        if len(citation_keys) != len(set(citation_keys)):
+            raise ValueError("citations must not contain duplicate source keys")
+
+        allowed = set(citation_keys)
+        referenced: list[str] = []
+        for question in self.questions:
+            referenced.extend(question.analysis.evidence_citation_keys)
+        for bullet in [*self.report.strengths, *self.report.risks]:
+            referenced.extend(bullet.citation_keys)
+        for finding in self.report.findings:
+            referenced.extend(finding.evidence_citation_keys)
+        for suggestion in self.suggestions:
+            referenced.extend(suggestion.evidence_citation_keys)
+
+        unknown = sorted(set(referenced) - allowed)
+        if unknown:
+            raise ValueError(f"citation references are outside the response allowlist: {unknown}")
+        return self
 
 
 class InterviewReferenceAnswerRequest(InterviewAnalysisModel):
+    run_id: Optional[str] = Field(default=None, alias="runId", max_length=96)
     owner_id: int = Field(alias="ownerId", gt=0)
     review_id: int = Field(alias="reviewId", gt=0)
     question_id: int = Field(alias="questionId", gt=0)
@@ -121,3 +222,4 @@ class InterviewReferenceAnswerResponse(InterviewAnalysisModel):
     reference_answer: str = Field(alias="referenceAnswer", min_length=1)
     generated_at: str = Field(alias="generatedAt", min_length=1)
     citations: List[InterviewAnalysisCitation] = Field(default_factory=list)
+    trace: InterviewRunTraceSummary = Field(default_factory=InterviewRunTraceSummary)

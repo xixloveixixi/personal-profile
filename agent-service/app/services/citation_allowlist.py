@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Literal
+from typing import Iterable, Literal, Mapping
 
 from app.services.notion_retrieval import NotionSearchHit
 
@@ -78,6 +78,7 @@ class CitationAllowlist:
         *,
         answer_source_keys: Iterable[str] = (),
         resume_source_keys: Iterable[str] = (),
+        resume_source_titles: Mapping[str, str] | None = None,
         notion_hits: Iterable[NotionSearchHit] = (),
         include_ai_general: bool = True,
     ) -> "CitationAllowlist":
@@ -91,7 +92,8 @@ class CitationAllowlist:
         for source_key in resume_source_keys:
             if not source_key.startswith("resume:"):
                 raise ValueError("resume source keys must use the resume: prefix")
-            sources.append(CitationSource(source_key, "resume", "本次简历"))
+            title = (resume_source_titles or {}).get(source_key, "本次简历")
+            sources.append(CitationSource(source_key, "resume", title))
         for hit in notion_hits:
             sources.append(
                 CitationSource(

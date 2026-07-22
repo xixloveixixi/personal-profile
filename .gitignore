@@ -8,6 +8,11 @@ node_modules/
 *.log
 docs/evals/results/
 
+# Local Stage 13 runtime and acceptance artifacts
+/agent-service/storage/
+/tmp/
+/output/
+
 # Next.js
 /.next/
 /out/

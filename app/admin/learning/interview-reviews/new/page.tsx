@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, Button, Card, Divider, Input, Space, Tag, Typography, message } from 'antd'
+import { Alert, Button, Card, Divider, Input, Select, Space, Tag, Typography, message } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlayCircleOutlined, PlusOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 
 import {
@@ -11,9 +11,13 @@ import {
   getInterviewReview,
   parseInterviewReviewMaterials,
   retryInterviewReview,
+  getCurrentResume,
+  uploadCurrentResume,
   updateInterviewReviewDraft,
+  type ResumeDocument,
   type InterviewResumeSummary,
   type InterviewReviewQuestion,
+  type InterviewQuestionType,
 } from '@/lib/api/private'
 import { ApiError } from '@/lib/api/client'
 
@@ -23,13 +27,44 @@ const EMPTY_RESUME_SUMMARY: InterviewResumeSummary = {
   projects: [],
 }
 
+const MAX_RESUME_SIZE = 20 * 1024 * 1024
+
+function formatBytes(value: number) {
+  if (value < 1024 * 1024) return Math.max(1, Math.round(value / 1024)) + ' KB'
+  return (value / 1024 / 1024).toFixed(2) + ' MB'
+}
+
+function resumeStatusLabel(status?: string) {
+  if (status === 'processing') return '处理中'
+  if (status === 'ready') return '已就绪'
+  if (status === 'failed') return '处理失败'
+  return '未上传'
+}
+
+function isResumeReady(resume: ResumeDocument | null) {
+  return resume?.status === 'ready'
+}
+
 function normalizeQuestions(questions: InterviewReviewQuestion[]) {
   return questions.map((item, index) => ({
     ...item,
     sortOrder: index + 1,
     question: item.question ?? '',
     answer: item.answer ?? '',
+    questionType: item.questionType ?? 'general_technical',
+    questionTypeSource: item.questionTypeSource ?? 'model',
   }))
+}
+
+const QUESTION_TYPE_OPTIONS: Array<{ label: string; value: InterviewQuestionType }> = [
+  { label: '项目经历', value: 'project_experience' },
+  { label: '实习经历', value: 'internship_experience' },
+  { label: '普通八股', value: 'general_technical' },
+  { label: '混合问题', value: 'mixed' },
+]
+
+function questionTypeLabel(value: InterviewQuestionType) {
+  return QUESTION_TYPE_OPTIONS.find((item) => item.value === value)?.label ?? '普通八股'
 }
 
 export default function NewInterviewReviewPage({
@@ -47,7 +82,11 @@ export default function NewInterviewReviewPage({
   const [jdSummary, setJdSummary] = useState<string | null>(null)
   const [resumeSummary, setResumeSummary] = useState<InterviewResumeSummary | null>(null)
   const [qaDocument, setQaDocument] = useState<File | null>(null)
-  const [resumeDocument, setResumeDocument] = useState<File | null>(null)
+  const [resume, setResume] = useState<ResumeDocument | null>(null)
+  const [resumeLoading, setResumeLoading] = useState(true)
+  const [resumeBusy, setResumeBusy] = useState(false)
+  const [resumeError, setResumeError] = useState('')
+  const resumeFileInputRef = useRef<HTMLInputElement | null>(null)
   const [reviewId, setReviewId] = useState<number | null>(null)
   const [questions, setQuestions] = useState<InterviewReviewQuestion[]>([])
   const [status, setStatus] = useState('draft')
@@ -57,6 +96,61 @@ export default function NewInterviewReviewPage({
   const [messageApi, contextHolder] = message.useMessage()
 
   const existingReviewId = Number(searchParams?.reviewId ?? 0)
+
+  const loadResume = async () => {
+    setResumeLoading(true)
+    setResumeError('')
+    try {
+      setResume(await getCurrentResume())
+    } catch (err) {
+      setResumeError(err instanceof ApiError || err instanceof Error ? err.message : '简历状态加载失败')
+    } finally {
+      setResumeLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadResume()
+  }, [])
+
+  useEffect(() => {
+    if (resume?.status !== 'processing') return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    const timer = window.setInterval(() => void loadResume(), 2000)
+    return () => window.clearInterval(timer)
+  }, [resume?.status])
+
+  const uploadResume = async (file: File | undefined) => {
+    if (!file) return
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      setResumeError('简历只支持 PDF 文件')
+      return
+    }
+    if (file.size > MAX_RESUME_SIZE) {
+      setResumeError('简历文件不能超过 20 MB')
+      return
+    }
+    setResumeBusy(true)
+    setResumeError('')
+    try {
+      const started = await uploadCurrentResume(file)
+      setResume({
+        id: started.id,
+        version: started.version,
+        filename: file.name,
+        sizeBytes: file.size,
+        status: started.status,
+        chunkCount: 0,
+        updatedAt: new Date().toISOString(),
+      })
+      messageApi.success('简历已上传，正在重建向量')
+      if (resumeFileInputRef.current) resumeFileInputRef.current.value = ''
+    } catch (err) {
+      setResumeError(err instanceof ApiError || err instanceof Error ? err.message : '简历上传失败')
+    } finally {
+      setResumeBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!existingReviewId) return
@@ -106,7 +200,7 @@ export default function NewInterviewReviewPage({
     setError('')
     try {
       const id = await ensureReview()
-      const parsed = await parseInterviewReviewMaterials(id, qaDocument, resumeDocument ?? undefined, jdText)
+      const parsed = await parseInterviewReviewMaterials(id, qaDocument, jdText)
       setQuestions(normalizeQuestions(parsed.questions))
       setJdSummary(parsed.jdSummary)
       setResumeSummary(parsed.resumeSummary)
@@ -123,6 +217,12 @@ export default function NewInterviewReviewPage({
   const updateQuestion = (index: number, field: 'question' | 'answer', value: string) => {
     setQuestions((current) => current.map((item, itemIndex) => (
       itemIndex === index ? { ...item, [field]: value } : item
+    )))
+  }
+
+  const updateQuestionType = (index: number, value: InterviewQuestionType) => {
+    setQuestions((current) => current.map((item, itemIndex) => (
+      itemIndex === index ? { ...item, questionType: value, questionTypeSource: 'user' } : item
     )))
   }
 
@@ -144,7 +244,7 @@ export default function NewInterviewReviewPage({
   const addQuestion = () => {
     setQuestions((current) => normalizeQuestions([
       ...current,
-      { sortOrder: current.length + 1, question: '', answer: '' },
+      { sortOrder: current.length + 1, question: '', answer: '', questionType: 'general_technical', questionTypeSource: 'user' },
     ]))
   }
 
@@ -261,15 +361,53 @@ export default function NewInterviewReviewPage({
           />
         </Card>
 
+        <Card title="当前简历">
+          {resumeError && <Alert className="!mb-4" type="error" showIcon message={resumeError} />}
+          {resumeLoading ? (
+            <Typography.Text type="secondary">正在读取简历状态…</Typography.Text>
+          ) : resume ? (
+            <Space direction="vertical" size={8} className="w-full">
+              <Space wrap>
+                <Typography.Text strong>{resume.filename}</Typography.Text>
+                <Tag color={resume.status === 'ready' ? 'green' : resume.status === 'processing' ? 'processing' : 'red'}>
+                  {resumeStatusLabel(resume.status)}
+                </Tag>
+                <Typography.Text type="secondary">v{resume.version} · {formatBytes(resume.sizeBytes)}</Typography.Text>
+              </Space>
+              <Typography.Text type="secondary">
+                {resume.status === 'ready'
+                  ? '已生成 ' + resume.chunkCount + ' 个简历片段，复盘时会按题检索相关片段。'
+                  : resume.status === 'processing'
+                    ? '简历正在提取文字并生成向量，完成后会自动更新状态。'
+                    : resume.failureMessage || '简历处理失败，请重新上传。'}
+              </Typography.Text>
+              <Typography.Text type="secondary">最近更新：{new Date(resume.updatedAt).toLocaleString('zh-CN')}</Typography.Text>
+            </Space>
+          ) : (
+            <Typography.Text type="secondary">尚未上传简历。上传后会作为后续面试复盘的长期个人材料。</Typography.Text>
+          )}
+          <Button className="!mt-4" loading={resumeBusy} onClick={() => resumeFileInputRef.current?.click()}>
+            {resume ? '替换当前简历' : '上传简历'}
+          </Button>
+          {!resumeLoading && !isResumeReady(resume) && (
+            <Typography.Paragraph className="!mb-0 !mt-2" type="secondary">
+              简历不是本次问答材料的必填项；没有就绪简历也可以先完成问答校正。
+            </Typography.Paragraph>
+          )}
+          <input
+            ref={resumeFileInputRef}
+            className="hidden"
+            type="file"
+            accept=".pdf,application/pdf"
+            onChange={(event) => void uploadResume(event.target.files?.[0])}
+          />
+        </Card>
+
         <Card title="上传材料">
           <div className="grid gap-4 md:grid-cols-2">
             <label className="flex flex-col gap-2 text-sm text-slate-600">
               <span>问答文档（必填）</span>
               <input type="file" accept=".docx,.md,.txt,.pdf" onChange={(event) => setQaDocument(event.target.files?.[0] ?? null)} />
-            </label>
-            <label className="flex flex-col gap-2 text-sm text-slate-600">
-              <span>简历文档（可选）</span>
-              <input type="file" accept=".docx,.md,.txt,.pdf" onChange={(event) => setResumeDocument(event.target.files?.[0] ?? null)} />
             </label>
           </div>
           <Button className="mt-4" icon={<UploadOutlined />} loading={busy} onClick={() => void parseMaterials()}>上传并解析</Button>
@@ -289,6 +427,18 @@ export default function NewInterviewReviewPage({
                   <Space direction="vertical" size={8} className="w-full">
                     <Input.TextArea value={item.question} onChange={(event) => updateQuestion(index, 'question', event.target.value)} rows={2} placeholder="问题" />
                     <Input.TextArea value={item.answer} onChange={(event) => updateQuestion(index, 'answer', event.target.value)} rows={4} placeholder="回答" />
+                    <Space align="center">
+                      <Typography.Text type="secondary">问题类型</Typography.Text>
+                      <Select
+                        value={item.questionType ?? 'general_technical'}
+                        options={QUESTION_TYPE_OPTIONS}
+                        onChange={(value) => updateQuestionType(index, value)}
+                        aria-label={`问题 ${index + 1} 类型`}
+                      />
+                      <Tag color={item.questionTypeSource === 'user' ? 'blue' : 'default'}>
+                        {item.questionTypeSource === 'user' ? '用户已校正' : `模型判断：${questionTypeLabel(item.questionType ?? 'general_technical')}`}
+                      </Tag>
+                    </Space>
                     <Space>
                       <Button size="small" icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => moveQuestion(index, -1)} aria-label="上移问题" />
                       <Button size="small" icon={<ArrowDownOutlined />} disabled={index === questions.length - 1} onClick={() => moveQuestion(index, 1)} aria-label="下移问题" />

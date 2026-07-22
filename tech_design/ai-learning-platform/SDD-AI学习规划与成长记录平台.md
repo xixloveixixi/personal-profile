@@ -120,7 +120,7 @@ graph TD
     Owner --> AdminApp["后台管理区 Go管理接口"]
 
     PublicApp --> NotionSource["Notion Blog 数据源"]
-    NotionEvidence["Notion 私有项目/实习证据库"] --> PrivateIndex["Supabase 私有向量索引"]
+    NotionEvidence["Notion 私有项目/实习证据库"] --> PrivateIndex["Elasticsearch 私有向量索引"]
     PublicApp --> GoApi["Go REST API"]
     PublicApp --> NextAgent["Next.js 公开 AI Agent 层"]
     PrivateApp --> PythonAgent["Python Learning Coach / 复盘 Agent"]
@@ -147,7 +147,7 @@ graph TD
 | 后端服务模块 | Go | 鉴权、公开内容接口、学习数据接口、AI 数据持久化接口 |
 | 后台管理模块 | Go 管理接口 | 管理个人信息、项目、站点配置、学习数据、系统日志 |
 | 数据存储模块 | MySQL | 存储用户、公开配置、项目、学习数据、AI 记忆 |
-| 私有证据检索模块 | Python Agent + Supabase + Notion | 检索项目、实习和经历页面；与公开聊天知识库物理隔离 |
+| 私有证据检索模块 | Python Agent + Elasticsearch + Notion | 检索项目、实习和经历页面；与公开聊天知识库物理隔离 |
 
 ### 5.3 数据源边界
 
@@ -166,7 +166,7 @@ graph TD
 | 学习进度 | 暂无 | Go 后端 + 数据库 | 是 |
 | 周复盘 | 暂无 | Go 后端 + 数据库 | 是 |
 | 面试复盘 | 暂无 | Go 后端 + MySQL | 是 |
-| 面试个人证据 | Notion 专用资料数据库 | Notion 真源 + Supabase 私有派生索引 | 仅索引元数据进入私有检索层 |
+| 面试个人证据 | Notion 专用资料数据库 | Notion 真源 + Elasticsearch 私有派生索引 | 仅索引元数据进入私有检索层 |
 | AI 对话与记忆 | 暂无持久化 | Go 后端 + 数据库 | 是 |
 
 ## 6. 权限与访问控制设计
@@ -351,11 +351,13 @@ graph TD
 面试复盘是独立工作台模块，不塞进 AI 教练聊天消息流：
 
 - 新建时填写公司、岗位、轮次、日期和可选 JD。
-- 上传 `.docx` / `.md` / `.txt` 问答文档和可选简历。
-- 系统自动拆分问答，用户在分析前增删、编辑和排序。
-- 报告不做数值评分，展示整体结论、亮点、风险、逐题证据、改进框架和关键知识点。
+- 上传 `.txt` / `.md` / `.docx` / 可复制文字 `.pdf` 问答文档；不上传录音。
+- 自由文本由模型识别问题与回答，用户在分析前增删、编辑和排序。
+- 简历作为用户长期材料独立维护，上传新 PDF 后替换旧简历并重建 `resume_chunk` 向量；每题按需检索相关简历片段。
+- 报告包含 0-10 分及评分理由，展示整体结论、亮点、风险、逐题证据、改进框架、关键知识点和历史对比。
 - 报告来源固定区分本次回答、本次简历、Notion 页面和 AI 通用建议。
 - Notion 是后台长期个人证据库，不是用户上传或同步材料的步骤。
+- 本版不做双人/单人录音模式、语音转写、实时面试、模拟面试或自动追问。
 - 桌面端报告采用左侧阅读、右侧待确认行动的双栏布局；移动端改为上下排列。
 - 薄弱点和改进计划只生成 pending 建议，确认后才写入正式学习数据。
 
@@ -609,8 +611,10 @@ AI 建议必须按写入目标做语义分流，不能把所有学习相关信�
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/private/learning/interview-reviews` | owner | 分页查询复盘 |
+| `PUT` | `/api/private/learning/resume` | owner | 上传并替换当前简历，异步重建 resume_chunk 向量 |
+| `GET` | `/api/private/learning/resume` | owner | 查询当前简历元数据和向量处理状态 |
 | `POST` | `/api/private/learning/interview-reviews` | owner | 创建 metadata 草稿 |
-| `POST` | `/api/private/learning/interview-reviews/{id}/materials/parse` | owner | multipart 解析问答、可选简历和 JD |
+| `POST` | `/api/private/learning/interview-reviews/{id}/materials/parse` | owner | multipart 解析自由文本问答和 JD；简历通过独立 PDF 管理接口维护 |
 | `PUT` | `/api/private/learning/interview-reviews/{id}/draft` | owner | 保存校正后的问答和摘要 |
 | `POST` | `/api/private/learning/interview-reviews/{id}/analyze` | owner | 异步开始分析 |
 | `GET` | `/api/private/learning/interview-reviews/{id}` | owner | 查询草稿、状态、报告、引用和建议 |
@@ -961,11 +965,11 @@ Go 后端不提供以下接口：
 | `failure_stage` | varchar(32) | parse / analysis |
 | `jd_summary` | text | JD 摘要，不保存原文 |
 | `resume_summary` | json | 用户确认的结构化简历摘要 |
-| `report_payload` | json | 无数值评分的整体报告 |
+| `report_payload` | json | 含逐题 0-10 评分、理由、证据和整场总结的整体报告 |
 | `knowledge_status` | varchar(32) | not_used / fresh / cached / unavailable |
 | `knowledge_snapshot_at` | datetime | 本次使用的私有索引时间 |
 
-原始问答文件、简历全文和 JD 全文不落库。完整 DDL、索引和状态约束以 `docs/dev-harness/schema.md` Stage 13 为准。
+问答原始文件解析后删除；长期简历 PDF 按用户目录保存，上传新简历替换旧文件并清除旧 `resume_chunk` 向量。简历全文不直接进入模型上下文，完整 DDL、索引和状态约束以 `docs/dev-harness/schema.md` Stage 13 为准。
 
 ### 10.22 面试复盘逐题表 `interview_review_question`
 
@@ -977,10 +981,12 @@ Go 后端不提供以下接口：
 | `sort_order` | int | 用户确认后的顺序 |
 | `question` | text | 问题 |
 | `answer` | longtext | 本次回答 |
+| `question_type` | varchar(32) | project_experience / internship_experience / general_technical / mixed |
+| `question_type_source` | varchar(16) | model / user；用户校正后覆盖模型判断 |
 | `analysis_payload` | json | 证据、问题、改进框架、关键知识点和个人证据状态 |
 | `reference_answer` | longtext | 按需生成的参考答案 |
 
-`analysis_payload` 中 `personalEvidenceStatus` 只允许 `supported/conflict/missing`；不保存数值分数。
+`analysis_payload` 中 `personalEvidenceStatus` 只允许 `supported/conflict/missing`；同时记录 `questionType`、`questionTypeSource`、`retrievalStatus` 和 `evidenceUsage`。普通八股即使命中个人资料，也不得使用 `resume` / `notion` citation。
 
 ### 10.23 面试复盘引用表 `interview_review_citation`
 
@@ -1001,13 +1007,13 @@ Go 后端不提供以下接口：
 
 第一版引用粒度为 Notion 页面级。模型返回的 `source_key` 必须存在于服务端 allowlist；不允许模型生成任意页面标题或 URL。
 
-### 10.24 私有 Notion 派生索引 `private_notion_knowledge_vectors`
+### 10.24 私有 Notion 派生索引 `private_notion_chunks_current`
 
-该表位于 Supabase/PostgreSQL，不属于 MySQL 业务真源。它保存 Notion 专用项目、实习和经历数据库的页面分块、页面标题、URL、更新时间、内容指纹和 embedding。
+该索引位于 Elasticsearch 8.x，不属于 MySQL 业务真源。它保存 Notion 专用项目、实习和经历数据库的页面分块、页面标题、URL、更新时间、内容指纹和 embedding。
 
-- 与公开 `knowledge_vectors` 物理隔离。
-- 不允许 anon/authenticated 角色直接读取，只允许服务端 service role。
-- 匹配 RPC 必须接受并过滤 `owner_id`。
+- 物理索引使用 `private_notion_chunks_v1`，通过 alias `private_notion_chunks_current` 原子切换；与公开 `knowledge_vectors` 物理隔离。
+- Elasticsearch 不对浏览器开放，只允许服务端 API key；每次查询必须过滤 `owner_id + notion_database_id`。
+- 使用 IK 中文分词、BM25 + dense vector 混合检索；检索结果仍需经过 citation allowlist。
 - 页面变更通过 `last_edited_time + content_hash` 增量替换全部 chunk。
 - Notion 不可用时可以读取最近缓存，但不能降级到公开索引。
 
@@ -1118,6 +1124,10 @@ AI 教练可以在对话中推断“这条信息适合补充到学习画像”�
 5. 没有任何个人依据时，不得生成新的个人经历、职责、成果或业务数据。
 6. citation key 必须来自服务端本轮 allowlist；无效引用由服务端移除并降级标记。
 
+复盘评分采用 TechSpar 已验证的固定刻度：`0=完全跑偏`、`3=有印象但理解有误`、`5=大方向对但浅`、`7=理解正确且有自己思考`、`10=深入透彻`。评分不是唯一结果；每题必须同时输出评分理由、候选人原话证据、理解判断、技术错误/遗漏点和可执行改进建议。
+
+Agent 编排采用一次性批处理 pipeline：材料提取 → 自由文本 Q&A 解析 → 按题检索简历和 Notion → citation allowlist → 逐题分析 → 整体总结 → 画像更新建议 → pending 训练行动。第一版不引入为交互式模拟面试设计的 LangGraph 阶段图；Agent 不直接写正式学习数据，Go 负责状态机、校验、幂等、事务和确认写入。
+
 分析成功后可以创建 `weakness` 和 `plan_update` pending 建议，但不能直接写正式知识上下文、计划或任务。按需参考答案复用同一检索与引用规则。
 
 ### 11.6 计划生成输出格式
@@ -1155,7 +1165,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 - AI Prompt 中不能向公开区注入私有学习数据。
 - 上传文件需要限制大小、类型和访问路径。
 - 日志不得记录完整 Token、密码、私密复盘原文。
-- 面试复盘单文件最大 10 MB，只允许 `.docx` / `.md` / `.txt`，并同时校验 MIME 与文件签名；临时文件必须在所有退出路径删除。
+- 面试问答单文件最大 10 MB，只允许 `.txt` / `.md` / `.docx` / `.pdf`，并同时校验 MIME 与文件签名；临时文件必须在所有退出路径删除。长期简历单独只允许 PDF，最大 20 MB，并校验 `%PDF-` 文件头；替换简历后清除旧 `resume_chunk` 向量。
 - 私有 Notion 索引不得与公开 `knowledge_vectors` 共表，公开 Chat 和公开 API 不得查询该索引。
 
 ### 12.2 性能
@@ -1166,6 +1176,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 - 后台列表接口必须分页。
 - AI 生成接口使用流式响应或异步任务，避免长时间阻塞。
 - 面试复盘 analyze 使用异步状态机和详情轮询；重复请求幂等，stale analyzing 任务可恢复为失败并重试。
+- 简历文本使用 pypdf 提取后按约 1000 字符分块、保留约 150 字符重叠，再由 embedding provider 生成可按题检索的 `resume_chunk` 向量。
 
 ### 12.3 可维护性
 
@@ -1173,6 +1184,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 - 数据库表命名清晰区分 `public_*`、`learning_*`、`agent_*`。
 - 前端接口调用封装为 service 层，避免组件直接拼接接口。
 - 博客 Notion 逻辑独立保留，不和 Go 内容接口混用。
+- 面试复盘 Agent 的职责拆分为材料提取、Q&A 解析、证据检索、逐题分析、画像更新建议和训练行动建议；每个阶段使用固定结构化输入输出，便于单独测试。
 - 面试证据 Notion 数据库与博客数据库使用不同 database id；前者只进入私有派生索引。
 
 ### 12.4 可观测性
@@ -1214,7 +1226,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 | Go 后端 | 云服务器 / 容器 / PaaS |
 | MySQL | 云数据库或本地容器 |
 | Notion | 外部 SaaS |
-| Supabase 私有向量索引 | 托管 PostgreSQL + pgvector，与公开索引隔离 |
+| Elasticsearch 私有索引 | Elasticsearch 8.x + IK，与公开索引隔离 |
 | 文件资源 | 对象存储或 Go 静态资源服务 |
 
 ### 13.2 环境变量
@@ -1224,8 +1236,6 @@ Next.js：
 - `NOTION_TOKEN`
 - `NOTION_DATABASE_ID`
 - `NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`
-- `SUPABASE_URL`
-- `SUPABASE_SERVICE_ROLE_KEY`
 - `DEEPSEEK_API_KEY`
 - `JAVA_API_BASE_URL`
 
@@ -1243,8 +1253,9 @@ Python Agent：
 
 - `NOTION_TOKEN`
 - `NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`
-- `SUPABASE_URL`
-- `SUPABASE_SERVICE_ROLE_KEY`
+- `ELASTICSEARCH_URL`
+- `ELASTICSEARCH_API_KEY`
+- `ELASTICSEARCH_INDEX_ALIAS`
 - embedding provider key/base URL/model
 - `INTERNAL_SERVICE_TOKEN`
 
@@ -1290,11 +1301,11 @@ V1 核心验收链路：
 
 Stage 13 面试复盘验收链路：
 
-1. owner 创建复盘并上传问答文档与可选简历。
+1. owner 创建复盘并上传问答文档；简历通过独立 PDF 接口上传、按用户目录替换旧文件并重建向量。
 2. 系统解析问答，用户校正后开始分析。
 3. 报告命中真实 Notion 页面并显示标题与链接。
 4. 无 Notion 命中的内容明确显示 AI 通用建议，不生成个人经历。
-5. 用户确认 weakness 和 plan_update，知识上下文与学习计划/任务写入成功。
+5. 用户确认复盘训练行动后，学习目标/计划/任务写入成功，知识图谱保持不变。
 6. guest 与公开 Chat 均无法访问复盘和私有 Notion 索引。
 
 ## 15. 实施计划

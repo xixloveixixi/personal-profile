@@ -1,6 +1,6 @@
 """Pydantic models for API requests and responses."""
 
-from typing import Optional, List, Any
+from typing import Optional, List, Any, Literal
 from pydantic import BaseModel, Field, ConfigDict
 from datetime import date
 
@@ -58,10 +58,40 @@ class ChatHistoryResponse(BaseModel):
     nextBeforeId: Optional[int] = None
 
 
+InterviewQuestionType = Literal[
+    "project_experience",
+    "internship_experience",
+    "general_technical",
+    "mixed",
+]
+InterviewQuestionTypeSource = Literal["model", "user"]
+
+
 class InterviewQuestion(BaseModel):
     question: str
     answer: str
     sortOrder: int
+    questionType: InterviewQuestionType = "general_technical"
+    questionTypeSource: InterviewQuestionTypeSource = "model"
+
+
+class InterviewLLMQuestion(BaseModel):
+    """Strict question/answer item returned by the first LLM parsing pass."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
+    sort_order: int = Field(alias="sortOrder", ge=1)
+    question_type: InterviewQuestionType = Field(default="general_technical", alias="questionType")
+
+
+class InterviewLLMParsePayload(BaseModel):
+    """Strict envelope for the TechSpar-style free-text parser response."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    questions: List[InterviewLLMQuestion] = Field(min_length=1)
 
 
 class InterviewResumeSummary(BaseModel):

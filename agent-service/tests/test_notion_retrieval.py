@@ -82,6 +82,25 @@ class NotionHttpProviderTests(unittest.TestCase):
         self.assertEqual(transport.calls[2][4], {"page_size": "100"})
         self.assertEqual(transport.calls[3][4], {"page_size": "100", "start_cursor": "block-cursor"})
 
+    def test_accepts_an_untitled_notion_page(self):
+        page = page_payload("page-untitled", "")
+
+        def handler(method, url, json_body, params):
+            if method == "POST" and url.endswith("/databases/db-private/query"):
+                return {"results": [page], "has_more": False, "next_cursor": None}
+            if method == "GET" and url.endswith("/blocks/page-untitled/children"):
+                return {"results": [paragraph_block("有正文")], "has_more": False, "next_cursor": None}
+            raise AssertionError(f"unexpected request: {method} {url} {json_body} {params}")
+
+        result = NotionHttpProvider(
+            token="secret",
+            transport=FakeNotionTransport(handler),
+            base_url="https://notion.test",
+        ).fetch_pages(owner_id=1, notion_database_id="db-private")
+
+        self.assertEqual(result.status, "available")
+        self.assertEqual(result.pages[0].title, "Untitled")
+
     def test_invalid_cursor_and_missing_page_id_fail_closed(self):
         def repeated_cursor(method, url, json_body, params):
             return {"results": [], "has_more": True, "next_cursor": "same"}

@@ -33,12 +33,28 @@ export interface InterviewReviewQuestion {
   sortOrder: number
   question: string
   answer: string
+  questionType: InterviewQuestionType
+  questionTypeSource: 'model' | 'user'
   analysis?: InterviewReviewQuestionAnalysis | null
   referenceAnswer?: string | null
   referenceAnswerGeneratedAt?: string | null
 }
 
+export type InterviewQuestionType =
+  | 'project_experience'
+  | 'internship_experience'
+  | 'general_technical'
+  | 'mixed'
+
 export interface InterviewReviewQuestionAnalysis {
+  score: number
+  scoreRationale: string
+  answerEvidence: string[]
+  understanding: string
+  strengths: string[]
+  weaknesses: string[]
+  improvementAdvice: string[]
+  missingKeyPoints: string[]
   summary: string
   findings: string[]
   improvementFramework: string[]
@@ -46,6 +62,10 @@ export interface InterviewReviewQuestionAnalysis {
   evidenceCitationIds?: number[]
   evidenceCitationKeys?: string[]
   personalEvidenceStatus: 'supported' | 'conflict' | 'missing'
+  questionType: InterviewQuestionType
+  questionTypeSource: 'model' | 'user'
+  retrievalStatus: 'hit' | 'no_match' | 'unavailable'
+  evidenceUsage: 'used' | 'discarded' | 'not_applicable'
 }
 
 export interface InterviewReviewCitation {
@@ -69,11 +89,71 @@ export interface InterviewReviewReportBullet {
   citationKeys?: string[]
 }
 
+export type InterviewReviewFindingStatus =
+  | 'candidate'
+  | 'confirmed'
+  | 'improving'
+  | 'recurred'
+  | 'evidence_sufficient'
+
+export interface InterviewReviewFinding {
+  fingerprint: string
+  title: string
+  observation: string
+  evidenceQuestionIds: number[]
+  evidenceCitationKeys: string[]
+  status: InterviewReviewFindingStatus | string
+}
+
 export interface InterviewReviewReport {
+  averageScore: number
   overallSummary: string
+  reportMarkdown?: string
+  expressionHabits: string[]
+  thinkingStrengths: string[]
+  thinkingWeaknesses: string[]
+  historicalProgress: string[]
+  persistentProblems: string[]
+  newFindings: string[]
+  findings: InterviewReviewFinding[]
   strengths: InterviewReviewReportBullet[]
   risks: InterviewReviewReportBullet[]
   actionSuggestionIds: number[]
+}
+
+export type InterviewReviewActionType = 'goal_update' | 'plan_update'
+
+export type InterviewReviewActionStatus = 'pending' | 'accepted' | 'rejected' | 'expired'
+
+export interface InterviewReviewActionEvidence {
+  questionIds?: number[]
+  citationKeys?: string[]
+}
+
+export interface InterviewReviewAction {
+  id: number
+  reviewId: number
+  findingFingerprint: string
+  actionType: InterviewReviewActionType | string
+  status: InterviewReviewActionStatus | string
+  goalId: number | null
+  title: string
+  description: string | null
+  reason: string | null
+  payload: Record<string, unknown>
+  evidence: InterviewReviewActionEvidence | null
+  resolvedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface InterviewReviewActionAcceptResult {
+  action: InterviewReviewAction
+  applied: {
+    goal?: number
+    plan?: number
+    tasks?: number[]
+  }
 }
 
 export interface InterviewReferenceAnswerResponse {
@@ -111,6 +191,11 @@ export interface InterviewReviewListResponse {
   total: number
 }
 
+export interface InterviewReviewBatchDeleteResponse {
+  ids: number[]
+  count: number
+}
+
 export interface InterviewReviewDraft {
   id: number
   title: string
@@ -127,6 +212,7 @@ export interface InterviewReviewDraft {
   knowledgeStatus?: string
   report?: InterviewReviewReport | null
   citations?: InterviewReviewCitation[]
+  actions?: InterviewReviewAction[]
   updatedAt?: string
 }
 
@@ -157,6 +243,34 @@ export interface InterviewReviewDraftPayload extends InterviewReviewMetadataPayl
   questions: InterviewReviewQuestion[]
 }
 
+export type ResumeStatus = 'processing' | 'ready' | 'failed'
+
+export interface ResumeDocument {
+  id: number
+  version: number
+  filename: string
+  sizeBytes: number
+  status: ResumeStatus | string
+  chunkCount: number
+  failureMessage?: string | null
+  updatedAt: string
+}
+
+export function getCurrentResume(): Promise<ResumeDocument | null> {
+  return adminFetch<ResumeDocument | null>('/api/private/learning/resume', {
+    cache: 'no-store',
+  })
+}
+
+export function uploadCurrentResume(file: File): Promise<{ id: number; status: ResumeStatus | string; version: number }> {
+  const formData = new FormData()
+  formData.append('resume', file)
+  return adminFetch<{ id: number; status: ResumeStatus | string; version: number }>(
+    '/api/private/learning/resume',
+    { method: 'PUT', body: formData },
+  )
+}
+
 export function listInterviewReviews(params: {
   page?: number
   pageSize?: number
@@ -173,6 +287,13 @@ export function listInterviewReviews(params: {
     `/api/private/learning/interview-reviews${suffix}`,
     { cache: 'no-store' },
   )
+}
+
+export function batchDeleteInterviewReviews(ids: number[]): Promise<InterviewReviewBatchDeleteResponse> {
+  return adminFetch<InterviewReviewBatchDeleteResponse>('/api/private/learning/interview-reviews/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  })
 }
 
 export function createInterviewReview(
@@ -218,12 +339,10 @@ export function retryInterviewReview(id: number): Promise<InterviewReviewAnalysi
 export function parseInterviewReviewMaterials(
   id: number,
   qaDocument: File,
-  resumeDocument?: File,
   jdText?: string,
 ): Promise<InterviewReviewParseResponse> {
   const formData = new FormData()
   formData.append('qaDocument', qaDocument)
-  if (resumeDocument) formData.append('resumeDocument', resumeDocument)
   if (jdText?.trim()) formData.append('jdText', jdText.trim())
   return adminFetch<InterviewReviewParseResponse>(
     `/api/private/learning/interview-reviews/${id}/materials/parse`,
@@ -238,6 +357,34 @@ export function updateInterviewReviewDraft(
   return adminFetch<InterviewReviewDraft>(
     `/api/private/learning/interview-reviews/${id}/draft`,
     { method: 'PUT', body: JSON.stringify(payload) },
+  )
+}
+
+export function acceptInterviewReviewAction(
+  reviewId: number,
+  actionId: number,
+  payload?: { editedPayload?: Record<string, unknown>; note?: string },
+): Promise<InterviewReviewActionAcceptResult> {
+  return adminFetch<InterviewReviewActionAcceptResult>(
+    `/api/private/learning/interview-reviews/${reviewId}/actions/${actionId}/accept`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
+  )
+}
+
+export function rejectInterviewReviewAction(
+  reviewId: number,
+  actionId: number,
+  payload?: { reason?: string },
+): Promise<InterviewReviewAction> {
+  return adminFetch<InterviewReviewAction>(
+    `/api/private/learning/interview-reviews/${reviewId}/actions/${actionId}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
   )
 }
 

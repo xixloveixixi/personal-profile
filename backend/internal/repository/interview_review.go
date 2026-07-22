@@ -275,12 +275,42 @@ func referenceCitationScope(questionID uint64) string {
 }
 
 func (r *InterviewReviewRepo) DeleteByIDAndOwnerID(id, ownerID uint64) error {
-	result := r.db.Where("id = ? AND owner_id = ?", id, ownerID).Delete(&model.InterviewReview{})
-	if result.Error != nil {
-		return result.Error
+	return r.DeleteByIDsAndOwnerID([]uint64{id}, ownerID)
+}
+
+// DeleteByIDsAndOwnerID soft-deletes a complete owner-scoped batch atomically.
+func (r *InterviewReviewRepo) DeleteByIDsAndOwnerID(ids []uint64, ownerID uint64) error {
+	if len(ids) == 0 {
+		return errors.New("interview review ids are required")
 	}
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var reviews []model.InterviewReview
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id IN ? AND owner_id = ?", ids, ownerID).Find(&reviews).Error; err != nil {
+			return err
+		}
+		if len(reviews) != len(ids) {
+			return ErrNotFound
+		}
+
+		if err := tx.Model(&model.InterviewReviewAction{}).
+			Where("owner_id = ? AND review_id IN ? AND status = ?", ownerID, ids, "pending").
+			Updates(map[string]any{"status": "expired", "resolved_at": gorm.Expr("CURRENT_TIMESTAMP(3)")}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("owner_id = ? AND review_id IN ?", ownerID, ids).
+			Delete(&model.InterviewReviewQuestion{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("owner_id = ? AND review_id IN ?", ownerID, ids).
+			Delete(&model.InterviewReviewCitation{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("owner_id = ? AND id IN ?", ownerID, ids).
+			Delete(&model.InterviewReview{}).Error; err != nil {
+			return err
+		}
+		return nil
+	})
 }

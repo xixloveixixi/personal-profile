@@ -11,23 +11,23 @@
 
 个人项目、实习和经历材料长期维护在 Notion 专用数据库中。Notion 在本模块中是长期个人证据库，不是每次复盘上传或同步的一份材料。复盘系统需要自动检索相关 Notion 页面，并在报告中显示页面级来源。
 
-TechSpar 可借鉴的核心不是数值评分，而是“单次报告 -> 长期证据 -> 下一轮行动”的闭环：逐题分析、来源引用、薄弱点沉淀和改进计划必须连在一起。
+TechSpar 可借鉴的核心是“单次报告 -> 长期证据 -> 下一轮行动”的闭环：逐题分析、来源引用、评分理由、薄弱点沉淀和改进计划必须连在一起。
 
 ## 2. 目标与非目标
 
 ### 2.1 目标
 
-- 支持上传 `.pdf`、`.docx`、`.md`、`.txt` 问答文档，以及可选的同格式简历；PDF 第一版只支持可复制文字，不做扫描件 OCR。
+- 支持上传 `.pdf`、`.docx`、`.md`、`.txt` 问答文档；PDF 第一版只支持可复制文字，不做扫描件 OCR。简历不作为每次复盘的临时材料，而是单独维护的用户长期 PDF：最大 20 MB，必须通过 `%PDF-` 文件头校验，保存到当前用户目录并替换旧版本。
 - 自动拆分问题与回答，并在分析前允许增删、编辑和排序。
 - 结合公司、岗位、轮次、日期、可选 JD、简历摘要和 Notion 私有知识库生成复盘。
 - 检索链路允许引入 Redis 热缓存提升高频复盘查询速度，但缓存只保存可重建的检索中间结果，不作为事实真源。
-- 不做数值评分，使用原回答证据、问题判断、改进框架和关键知识点。
+- 使用 TechSpar 的 0-10 评分刻度，但每个分数必须同时给出原回答证据、评分理由、理解判断、改进建议、薄弱点和遗漏关键点；分数不是能力认证。
 - Notion 命中时显示页面标题和链接；未命中时允许生成明确标注的 AI 通用建议。
 - 生成可编辑、可确认或可忽略的薄弱点和改进计划草案。
 - 复用现有 `knowledge_suggestion` accept/reject 事务，确认后才写正式知识上下文、学习计划和任务。
 - 为每次分析生成 Agent Run trace，记录 prompt 版本、检索结果、工具调用、token、耗时和错误，支持按 `run_id` 回放排查一次回答为什么这样生成。
 - 建立固定的 `eval_cases` 回归评估集，覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后都要跑回归，并输出 pass rate、失败样例和回归报告。
-- 最小化保存敏感材料：不保留原始上传文件和简历全文。
+- 最小化保存敏感材料：问答原始文件解析后删除；简历 PDF 按用户目录和产品保留策略保存，文本使用 `pypdf` 提取后分块并生成 `resume_chunk` 向量，复盘按题检索片段，不把整份简历直接塞给模型。
 
 ### 2.2 非目标
 
@@ -43,26 +43,27 @@ TechSpar 可借鉴的核心不是数值评分，而是“单次报告 -> 长期�
 
 | 议题 | 决策 |
 | --- | --- |
-| 第一版输入 | 问答文档为主，支持 `.pdf` / `.docx` / `.md` / `.txt`；PDF 仅提取可复制文字 |
+| 第一版输入 | 问答文档支持 `.pdf` / `.docx` / `.md` / `.txt`；PDF 仅提取可复制文字，完全自由文本由模型识别问题与回答，分析前由用户校正 |
+| 简历管理 | 独立维护用户当前简历；只允许 PDF、最大 20 MB、校验 `%PDF-` 文件头；新简历替换旧简历并清除旧 `resume_chunk` 向量 |
 | 文档结构 | 自动识别问答，分析前必须预览校正 |
 | 背景材料 | 公司、岗位、轮次、日期、可选 JD、可选本次简历 |
 | 输出深度 | 整体结论、逐题证据、改进框架、关键点、按需参考答案 |
-| 评分 | 不做数值评分 |
+| 评分 | 0=完全跑偏，3=有印象但理解有误，5=大方向对但浅，7=理解正确且有自己思考，10=深入透彻；中间分数必须说明插值理由 |
 | 学习闭环 | 报告 + 待确认薄弱点 + 待确认改进计划 |
-| 敏感材料 | 删除原文件和简历全文，只保存结构化问答、摘要、报告和引用 |
+| 敏感材料 | 问答原文件解析后删除；简历按用户目录保存并只以检索所需 chunk 进入模型上下文 |
 | Notion 组织 | 一个专用资料数据库，页面记录项目、实习和经历 |
 | 引用粒度 | 页面级：页面标题 + Notion URL |
 | Notion 定位 | 长期个人证据库，不是本次上传材料 |
 | 冲突处理 | Notion 是证据而非绝对真相，冲突标记“待确认” |
 | 未命中策略 | 通用知识可由 LLM 生成并标记；个人经历不得编造 |
-| 私有检索 | 使用与公开聊天隔离的 Supabase 私有向量索引 |
+| 私有检索 | 使用与公开聊天隔离的 Elasticsearch 8.x 私有索引，IK 中文分词 + BM25/dense vector 混合检索 |
 | 报告布局 | 桌面双栏：左侧报告与逐题证据，右侧待确认行动；移动端上下排列 |
 
 ## 4. 用户流程
 
 1. 用户进入 `/admin/learning/interview-reviews`，新建复盘。
 2. 用户填写公司、岗位、面试轮次、日期，粘贴可选 JD。
-3. 用户上传必填问答文档和可选简历。
+3. 用户上传必填问答文档；如需更新长期简历，单独上传 PDF，系统按用户替换旧简历并清除旧向量。
 4. 系统解析文档，返回问答列表、JD 摘要和结构化简历摘要。
 5. 用户增删、编辑、排序问答，并确认摘要。
 6. 用户开始分析；Go 将任务状态改为 `analyzing`，Python Agent 在后台检索 Notion 私有知识库并生成结构化报告。
@@ -96,7 +97,7 @@ Notion 与回答不一致时，报告展示双方依据并标记“待确认”�
 | Go API | JWT/owner 校验、状态机、MySQL 持久化、异步任务编排、建议确认事务 |
 | Python Agent | 文档解析、简历/JD 摘要、Notion 私有检索、结构化复盘、参考答案、run trace 事件 |
 | MySQL | 复盘业务真源：主记录、问答、引用、建议来源关联、run trace 摘要 |
-| Supabase | 可重建的 Notion 私有向量索引，与公开知识库物理隔离 |
+| Elasticsearch | 可重建的 Notion 私有检索索引，与公开知识库物理隔离；MySQL 不保存 chunk 正文 |
 | Notion | 项目、实习和经历的长期内容真源 |
 
 ### 6.2 数据流
@@ -107,7 +108,7 @@ flowchart LR
   UI --> Go["Go 私有 API"]
   Go --> MySQL["MySQL 复盘真源"]
   Go --> Agent["Python Agent"]
-  Notion["Notion 专用资料库"] --> Index["Supabase 私有索引"]
+  Notion["Notion 专用资料库"] --> Index["Elasticsearch 私有索引"]
   Index --> Agent
   Agent --> LLM["DeepSeek / LLM"]
   LLM --> Agent
@@ -174,9 +175,9 @@ draft -> parsing -> ready -> analyzing -> completed
 - accepted/rejected 建议保留，不删除已经写入的正式学习数据；
 - 复盘、问题和引用走软删除。
 
-### 7.5 Supabase 私有 Notion 索引
+### 7.5 Elasticsearch 私有 Notion 索引
 
-新建 `private_notion_knowledge_vectors`，关键字段为：
+新建物理索引 `private_notion_chunks_v1`，通过 alias `private_notion_chunks_current` 读写，关键字段为：
 
 - `owner_id`
 - `notion_database_id`
@@ -189,8 +190,9 @@ draft -> parsing -> ready -> analyzing -> completed
 - `content`
 - `embedding`
 - `indexed_at`
+- `index_version`
 
-该表不复用公开 `knowledge_vectors`，不允许 anon key 读取；匹配 RPC 必须接收并过滤 `owner_id`。
+索引使用 Elasticsearch 8.x `dense_vector`、IK 中文分词和 BM25 + dense vector 混合检索。每个查询必须硬过滤 `owner_id + notion_database_id`，文档 ID 为 `owner_id + database_id + page_id + chunk_index` 的服务端规范化值。该索引不对浏览器开放，不复用公开 `knowledge_vectors`；返回结果仍需经过 citation allowlist。
 
 ## 8. API 设计
 
@@ -227,12 +229,12 @@ Python Agent 内部提供 parse、analyze、reference-answer 和私有 Notion �
 - 右侧：与当前报告关联的 pending/accepted/rejected 行动卡片。
 - 移动端：右栏移动到报告正文之后，不使用横向固定双栏。
 
-页面不使用数值评分。来源标签可点击：Notion 来源打开页面 URL；本次回答和简历来源定位到当前报告对应内容；AI 通用建议显示无个人资料来源说明。
+页面展示逐题分数、评分理由和整场平均分。来源标签可点击：Notion 来源打开页面 URL；本次回答和简历来源定位到当前报告对应内容；AI 通用建议显示无个人资料来源说明。
 
 ## 10. 异常、安全与降级
 
-- 单文件上限 `10 MB`，验证扩展名、MIME 和文件签名。
-- 接受 `.pdf`、`.docx`、`.md`、`.txt`；拒绝扫描 PDF、`.doc`、`.docm` 和伪造扩展名。PDF 无可提取文字时返回明确错误并要求改传可复制文字 PDF。
+- 问答文档单文件上限 `10 MB`，验证扩展名、MIME 和文件签名；长期简历单独只允许 PDF、上限 `20 MB`，必须校验 `%PDF-` 文件头并按用户目录隔离。
+- 问答文档接受 `.pdf`、`.docx`、`.md`、`.txt`；拒绝扫描 PDF、`.doc`、`.docm` 和伪造扩展名。PDF 无可提取文字时返回明确错误并要求改传可复制文字 PDF。简历只接受 PDF，并额外校验 `%PDF-` 文件头。
 - 解析后至少一组有效问答；否则保持/恢复 `draft` 并要求重新上传。
 - 临时文件在成功、失败、超时路径统一 `finally` 删除。
 - `analyze` 按 review 状态加锁并保持幂等；重复点击不重复生成报告和建议。
@@ -247,24 +249,41 @@ Python Agent 内部提供 parse、analyze、reference-answer 和私有 Notion �
 ## 11. 测试与 Gate E
 
 1. `.pdf`、`.docx`、`.md`、`.txt` 均可解析，问答可增删、编辑、排序；扫描 PDF 明确拒绝。
-2. 原始文件和简历全文在解析后不可恢复。
+2. 问答原始文件在解析后不可恢复；简历 PDF 按用户目录保留，旧简历替换时删除旧文件并清除旧 `resume_chunk` 向量，复盘模型只接收按题检索的简历片段。
 3. Notion 命中时逐题报告显示正确页面标题和可访问 URL。
 4. Notion 无匹配时显示 AI 通用建议，不生成虚假个人经历或来源。
 5. 回答与 Notion 冲突时显示待确认和双方依据。
 6. 按需参考答案生成并保存，继续遵守引用规则。
-7. 确认 weakness 后写知识上下文；确认 plan_update 后创建计划和任务。
+7. 确认复盘训练行动后创建学习目标、计划和任务；不写知识图谱。
 8. 未确认、忽略或过期建议不写正式数据。
 9. Notion 不可用、AI 超时、非法文件、解析为空、无效引用均有明确错误或降级状态。
 10. owner 隔离、私有索引隔离和公开聊天负例通过。
 11. 每次 analyze / retry / reference-answer 都生成可按 `run_id` 查询的 trace，能看到检索、工具、token、耗时和错误。
 12. 固定 `eval_cases` 回归集覆盖工具选择、RAG 引用、记忆读取、拒答边界和断线续接；每次 prompt / tool / RAG 调整后输出 pass rate、失败样例和回归报告。
-13. `go test ./...`、Python tests、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
+13. `go test ./...`、Python tests（含 PDF 文件头、简历分块/embedding、自由文本解析和评分 JSON）、`npm run type-check`、`npm run build`、`npm run harness:check` 通过。
 14. 桌面和移动端浏览器完成上传、校正、轮询、报告、来源链接和建议确认验收。
 
 ## 12. 实施约束
 
 - 编码前必须先由用户确认 Stage 13 Gate C；AI 不得代勾。
-- MySQL DDL、Supabase 私有索引和 API payload 必须先冻结在 Harness 契约。
-- 第一闭环只做 schema、parse 和草稿校正；第二闭环再做 analyze、引用和建议联动。
+- MySQL DDL、Elasticsearch 私有索引 mapping 和 API payload 必须先冻结在 Harness 契约。
+- 第一闭环只做新的 session/resume API/schema、文档 parse 和草稿校正；第二闭环再做简历/Notion 检索、评分、引用和建议联动。当前契约仍需单独重冻。
 - 不在同一闭环加入扫描 PDF/OCR、音频、模拟面试或趋势分析；可复制文字 PDF 属于本次输入格式补充。
 - 新增 Python 文档解析、Notion 或 embedding 依赖前，必须回看 Gate B/D 并记录版本。
+
+## 13. 2026-07-20 TechSpar 借鉴增量
+
+本次确认将 TechSpar 作为实现参考，但把 Stage 13 收敛为“上传对答文档后的面试复盘”：不做录音、语音转写、双人/单人模式、实时 Copilot、模拟面试或自动追问。
+
+保留以下可迁移设计：
+
+- 复盘先创建持久化 session，再异步分析；前端轮询，失败保留草稿并支持 retry。
+- 文档先提取为纯文本，再由模型自由识别问题与回答；用户校正后才允许进入分析。
+- 简历作为用户长期材料单独维护，上传 PDF 替换旧版本并重建 `resume_chunk` 向量；复盘按题检索简历片段。
+- Notion 只检索面试/项目经历专用数据库，并返回可追溯页面元数据。
+- Agent 通过结构化 JSON 协作，不直接把自由 Markdown 作为业务真源。
+- 复盘评分使用 0-10 规则，但每个分数必须附带理由、回答原话、理解判断、遗漏点和改进建议。
+- 画像更新采用 ADD / UPDATE / IMPROVE / NOOP 去重思路；Agent 只创建候选发现和 pending 行动，Go 后端负责最终写入。
+- 当前一次性批处理不引入 LangGraph；仅在未来需要多轮追问或中断恢复时重新评估。
+
+本增量对应的 API/schema 已于 2026-07-20 重冻；后续业务编码必须以独立简历资源、`resume_chunk` 检索和 0-10 评分契约为准，不能回退到旧字段。

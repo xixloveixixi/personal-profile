@@ -131,14 +131,20 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	)
 
 	// Stage 13 面试复盘草稿与材料解析
+	resumeRepo := repository.NewResumeDocumentRepo(db)
+	resumeHandler := handler.NewResumeHandler(resumeRepo)
 	interviewReviewRepo := repository.NewInterviewReviewRepo(db)
 	interviewReviewQuestionRepo := repository.NewInterviewReviewQuestionRepo(db)
-	interviewReviewHandler := handler.NewInterviewReviewHandler(interviewReviewRepo, interviewReviewQuestionRepo)
+	interviewReviewActionRepo := repository.NewInterviewReviewActionRepo(db)
+	interviewReviewRunRepo := repository.NewInterviewReviewRunRepo(db)
+	interviewReviewHandler := handler.NewInterviewReviewHandler(interviewReviewRepo, interviewReviewQuestionRepo, interviewReviewActionRepo, interviewReviewRunRepo)
 
 	privateGroup := api.Group("/private")
 	privateGroup.Use(middleware.Auth(), middleware.RequireOwnerRole())
 	privateGroup.GET("/learning/profile", learningProfileHandler.GetLearningProfile)
 	privateGroup.PUT("/learning/profile", learningProfileHandler.UpsertLearningProfile)
+	privateGroup.GET("/learning/resume", resumeHandler.Get)
+	privateGroup.PUT("/learning/resume", resumeHandler.Put)
 	privateGroup.GET("/learning/goals", learningGoalHandler.GetLearningGoals)
 	privateGroup.POST("/learning/goals", learningGoalHandler.CreateLearningGoal)
 	privateGroup.PUT("/learning/goals/:id", learningGoalHandler.UpdateLearningGoal)
@@ -182,10 +188,15 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 
 	privateGroup.GET("/learning/interview-reviews", interviewReviewHandler.List)
 	privateGroup.POST("/learning/interview-reviews", interviewReviewHandler.Create)
+	privateGroup.POST("/learning/interview-reviews/batch-delete", interviewReviewHandler.BatchDelete)
 	privateGroup.GET("/learning/interview-reviews/:id", interviewReviewHandler.Get)
+	privateGroup.GET("/learning/interview-reviews/:id/runs/:runId", interviewReviewHandler.GetRunTrace)
+	privateGroup.DELETE("/learning/interview-reviews/:id", interviewReviewHandler.Delete)
 	privateGroup.POST("/learning/interview-reviews/:id/materials/parse", interviewReviewHandler.ParseMaterials)
 	privateGroup.PUT("/learning/interview-reviews/:id/draft", interviewReviewHandler.SaveDraft)
 	privateGroup.POST("/learning/interview-reviews/:id/analyze", interviewReviewHandler.Analyze)
 	privateGroup.POST("/learning/interview-reviews/:id/retry", interviewReviewHandler.Retry)
+	privateGroup.POST("/learning/interview-reviews/:id/actions/:actionId/accept", interviewReviewHandler.AcceptAction)
+	privateGroup.POST("/learning/interview-reviews/:id/actions/:actionId/reject", interviewReviewHandler.RejectAction)
 	privateGroup.POST("/learning/interview-reviews/:id/questions/:questionId/reference-answer", interviewReviewHandler.ReferenceAnswer)
 }

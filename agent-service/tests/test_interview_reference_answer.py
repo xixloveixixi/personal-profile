@@ -1,10 +1,13 @@
 import unittest
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
+from app.config import Settings
 from app.models.interview_analysis import InterviewReferenceAnswerRequest
 from app.services.interview_analyzer import generate_reference_answer
 from app.services.notion_retrieval import FixtureNotionRetriever, NotionKnowledgeChunk
+from app.services.resume_retrieval import ResumeRetrievalResult
 
 
 def make_request() -> InterviewReferenceAnswerRequest:
@@ -22,6 +25,27 @@ def make_request() -> InterviewReferenceAnswerRequest:
 
 
 class InterviewReferenceAnswerTests(unittest.TestCase):
+    def setUp(self):
+        self._settings_patch = patch(
+            "app.services.interview_analyzer.get_settings",
+            return_value=Settings(
+                notion_interview_knowledge_database_id="fixture-private",
+                elasticsearch_enabled=False,
+            ),
+        )
+        self._settings_patch.start()
+        resume_retriever = Mock()
+        resume_retriever.search.return_value = ResumeRetrievalResult.no_match()
+        self._resume_patch = patch(
+            "app.services.interview_analyzer._default_resume_retriever",
+            return_value=resume_retriever,
+        )
+        self._resume_patch.start()
+
+    def tearDown(self):
+        self._resume_patch.stop()
+        self._settings_patch.stop()
+
     def test_generates_allowlisted_answer_and_notion_metadata(self):
         response = generate_reference_answer(
             make_request(),

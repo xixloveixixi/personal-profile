@@ -1,5 +1,293 @@
 # 研发 Harness 进度日志
 
+## 2026-07-22（Stage 13 Gate F 用户确认与阶段归档）
+
+### 今日完成
+
+- 用户确认无下一阶段，Stage 13 后续进入维护/迭代。
+- `progress-log.md`、`pitfalls.md` 已完成沉淀，Gate F 三项全部完成。
+
+### 当前 Gate 状态
+
+- [x] Gate C：5/5，由用户确认。
+- [x] Gate E：18/18。
+- [x] Gate F：3/3，阶段归档。
+
+## 2026-07-22（Stage 13 Gate C 用户确认）
+
+### 今日完成
+
+- 用户明确确认已完成 Stage 13 Gate C 五项学习内容：文件上传与校验、文档解析与问答校正、Notion API、向量索引与 citation allowlist、异步状态机与幂等恢复。
+
+### 当前 Gate 状态
+
+- [x] Gate C：5/5，由用户确认。
+- [x] Gate E：18/18。
+- [x] Gate F：3/3，用户确认无下一阶段，进入维护/迭代。
+
+## 2026-07-21（Stage 13：真实浏览器 file chooser 与 Gate E 收尾）
+
+### 今日目标
+
+- 补齐此前受浏览器工具能力限制的真实本地文件选择器验收。
+- 完成上传、校正、异步分析、报告、引用和训练行动确认的桌面/移动端闭环。
+
+### 今日完成
+
+- 在本地登录态新建复盘 `review_id=30`，使用脱敏 fixture `tmp/e2e/interview-qa.md` 通过真实 `filechooser.setFiles` 完成 `.md` 文件注入；页面解析出 2 道问答。
+- 填写复盘元数据后将第 1 题题型从模型判断的“项目经历”改为“实习经历”，保存草稿；通过 `/admin/learning/interview-reviews/new?reviewId=30` 重载，仍显示“用户已校正”。
+- 点击“开始分析”后页面从“分析中”轮询到“已完成”，报告显示平均分 `4.0/10`、Markdown 总结、逐题评分和个人证据；已有报告 `review_id=18` 的 Notion 页面来源链接 `DataAgent项目`、`一些八股` 通过页面 anchor 检查。
+- 确认“系统学习缓存系统设计”训练行动，页面从 `2 项待确认` 变为 `1 项待确认`，已确认行动显示“已确认”。
+- 390×844 移动端复测发现共用导航原有横向溢出，最小修复 `components/layout/Navigation.tsx` 让导航换行；修复后 `document/body scrollWidth=390`，报告标题、状态、复盘信息和导航均完整可见。
+- 清理本轮临时 `review_id=30`：DELETE 返回成功，随后 GET 返回 `40400 复盘不存在`；未删除其他复盘。
+
+### 验收结果
+
+- `npm run build`：通过，仅保留项目既有 lint/metadata warning。
+- `npm run type-check`：通过（在 build 完成后单独重跑，避免 `.next/types` 并发生成竞争）。
+- 真实浏览器：file chooser 上传、问答校正重载、分析轮询、报告展示、Notion 来源链接、训练行动确认通过；桌面报告页和 390×844 移动端报告页均已检查。
+- `npm run harness:check`：0 errors，Gate E `18/18`；Gate C/F 仍不由 AI 代勾。
+- `git diff --check`：通过。
+
+### 当前 Gate 状态
+
+- [x] Gate E：18/18，Stage 13 验证项全部有测试、API 或浏览器证据。
+- [ ] Gate C：5 项学习清单由用户亲自确认。
+- [ ] Gate F：等待用户复核本日志、踩坑和下一阶段范围。
+
+### 下一步
+
+- 用户复核本条日志、`pitfalls.md` 和 Stage 13 Gate 状态；确认后再把 `state.json` 从 `validation` 迁移到归档状态。
+
+## 2026-07-21（Stage 13：trace/eval、失败重试与移动端 production 收尾）
+
+### 今日目标
+
+- 完成 Stage 13 核心链路的固定 eval、trace 查询、真实 HTTP 失败/retry 和桌面/移动端报告页验收。
+- 清理本轮临时复盘数据，并把运行时边界沉淀到 Harness。
+
+### 今日完成
+
+- 使用 subagent 隔离 worktree 完成 6 个脱敏 eval case；主分支已 cherry-pick 提交 `624d9f1`，eval runner `6/6`、case pass rate `1.0`。
+- 修复 `agent-service/app/config.py` 的默认密钥边界：DeepSeek key 默认空字符串，真实启动必须显式注入环境变量；修复 Go 简历 citation allowlist，使 `resume:<source-id>:<chunk-index>` 可被服务端校验。
+- 真实 HTTP 正例完成 owner 登录、创建草稿、问答解析、题型校正保存/重载、异步分析、Markdown 报告、Notion/简历引用、参考答案和训练行动展示；分析 trace `6ba92277-1ab0-4560-9e74-dd0b1f8ac2e4` 为 `completed`，`llmCalls=1`、`tokensUsed=2481`、`durationMs=10232`。
+- 真实 reference-answer trace `c06e22a1-5982-4280-94ae-6a350cd7b8a7` 成功返回 `answer + resume` citations；失败/retry 负例 trace `bb15e34d-5358-4227-aa51-44fe3a9cb9b2` / `ede04ead-d76c-494d-a9cd-4c5ecb30eaf1` 均按契约落为 `failed / analysis_error`，未伪造完成结果。
+- 使用干净 production build + standalone server 在 `390x844` 新浏览器标签验收报告详情：评分、Markdown、逐题引用、参考答案和训练行动均可见；`documentScrollWidth=390`，无横向滚动，fresh tab 无 console error。桌面报告页此前已完成同样的内容/链接检查。
+- 清理临时 `review_id=26`：DELETE 返回成功，随后 GET 返回 `40400 复盘不存在`。未删除用户已有的其他复盘。
+
+### 验收结果
+
+- Python 全量测试：`125/125` 通过；脱敏 eval：`5/5`，runner `6/6`。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过；干净 production `npm run build`：通过，仅保留项目既有 lint/metadata warning。
+- `npm run harness:check`：0 errors；Gate C 仍由用户维护，Gate F 等待用户复核。
+- `git diff --check`：通过。
+
+### 当前边界
+
+- Stage 13 核心后端、Agent、私有 ES/Notion、trace/eval、失败重试、报告和移动端展示已完成事实验收。
+- 当时使用的 in-app browser 会话不能向原生 file chooser 注入本地文件，因此该条在当次记录中未勾；本轮已通过运行时提供的 `waitForEvent("filechooser") + chooser.setFiles(...)` 补齐真实浏览器证据。
+- 本轮真实 Agent 进程使用的 Notion/ES/DeepSeek 凭据来自显式本地运行环境；源码默认 key 已清空，后续启动必须重新显式注入，不把旧进程验收当作源码默认配置验收。
+
+### 下一步
+
+- 用户复核本条 progress-log、pitfalls 和 Stage 13 Gate E 剩余一项后，再决定是否将阶段归档；不代勾 Gate C/F。
+
+## 2026-07-21（Stage 13：复盘 Markdown 去重与逐题字段完整性修正）
+
+### 今日目标
+
+- 消除 Markdown 报告和下方结构化逐题复盘的重复展示。
+- 避免新生成的逐题分析缺少优缺点、改进建议或跨题复制同一建议。
+
+### 今日完成
+
+- `InterviewReportMarkdown` 增加整场总结模式，在 `## 逐题复盘` 标题前截断 Markdown；详情页标题改为“整场 Markdown 总结”。
+- 历史报告缺少平均分或逐题分数时显示“未评分”，不再误显示为 `0.0`。
+- DeepSeek prompt 明确要求每题返回非空、针对当前题目的优点、缺点、改进建议和遗漏关键点；Agent 校验拒绝缺字段和跨题完全重复的改进建议，并保留一次 repair。
+- Go 保存前同步拒绝空的逐题语义字段，避免不完整结果落库。
+- 旧格式兼容层补充可读的缺字段语义，不再用空数组静默掩盖结构漂移。
+
+### 验收结果
+
+- `agent-service/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`：125/125 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `NEXT_PRIVATE_BUILD_WORKER=1 npm run build`：通过；保留项目既有 lint/metadata warning。
+- `npm run harness:check`：0 errors；Gate C/E/F warning 按 Harness 规则保留，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### 当前边界
+
+- 已保存的旧报告不会被自动重写；需要重新创建或重新触发分析，才会获得新的逐题评分和差异化语义字段。
+- 本次没有新增 API、数据库字段或报告存储结构。
+
+### 下一步
+
+- 用户在本机复盘详情页确认 Markdown 不再重复，并用新分析结果验收逐题分数、优缺点和改进建议是否按题区分。
+
+## 2026-07-21（Stage 13：面试复盘列表批量删除闭环）
+
+### 今日目标
+
+- 为面试复盘列表增加当前页多选和批量删除能力，并保持现有单条删除的软删除语义。
+
+### 今日完成
+
+- 冻结 `POST /api/private/learning/interview-reviews/batch-delete` 契约：当前 owner、最多 50 个 ID、重复 ID 去重、任一 ID 不存在时整批不修改。
+- 新增后端批量删除 handler 和路由；单条删除复用同一 repository 批量事务逻辑。
+- 批量事务会软删除复盘、问题、引用；将 pending `interview_review_action` 标记为 `expired`；accepted/rejected 行动保留。
+- 面试复盘列表增加 Ant Design Table 多选、批量删除确认弹窗、loading/错误状态和删除后分页回退。
+- 创建并保留设计文档：`docs/superpowers/specs/2026-07-21-interview-review-batch-delete-design.md`。
+
+### 验收结果
+
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run build`：通过；仅有项目原有 Next.js metadata、`<img>` 和 Hook warning。
+- `npm run harness:check`：0 errors；Gate C/E/F warning 按 Harness 规则保留。
+- `git diff --check`：通过。
+- 本地 API curl：未登录返回 `40100`；空 ID 返回 `40001`；不存在 ID 返回 `40400`；临时创建复盘 `28,29` 后批量删除返回 `count: 2`，按关键词查询 `total: 0`。
+- 浏览器 Gate E：登录态保持、多选列、按钮禁用/启用和确认弹窗均已验证；未执行对现有用户复盘的实际 UI 删除。
+
+### 当前 Gate 状态
+
+- 本闭环 Gate E：后端鉴权/参数/成功删除路径和前端交互检查已完成。
+- Stage 13 总 Gate E：仍有既有未完成项，暂不宣告阶段整体完成。
+- Stage 13 Gate C：用户已在本次对话确认学习完成，未由 AI 代勾 stage-plan.md。
+
+### 备注
+
+- 设计文档无法提交 git：当前环境对 `.git` 目录只读，创建 `.git/index.lock` 被拒绝；文件已写入工作区。
+
+## 2026-07-21（Stage 13：真实 Notion 文档中心接入与在线验收）
+
+### 今日目标
+
+- 将面试复盘从本地 Notion fixture 切换到用户确认的真实“文档中心”数据库，并验证真实页面能进入私有 Elasticsearch 检索和 DeepSeek 报告。
+
+### 今日完成
+
+- 确认用户提供的 Notion 数据库：`文档中心`，database ID 通过本地环境配置注入，Notion API 只读校验返回 HTTP 200。
+- 找到配置未生效原因：根目录 `.env.local` 的 `NOTION_DATABASE_ID` 是博客库；Agent 只读取 `agent-service/.env`，而该文件此前没有 Stage 13 的 `NOTION_*` / `ELASTICSEARCH_*` 配置，因此使用了 `fixture-private` 和 `elasticsearch_enabled=false` 默认值。
+- 将 Agent 本地运行配置切换到真实 Notion database、私有 Elasticsearch alias `private_notion_chunks_current` 和本地 embedding provider；未把 token 写入仓库文档。
+- 从真实 Notion“文档中心”增量同步页面到私有索引：新增 2 个页面、3 个 chunks，跳过 6 个未变化页面；索引 scope 为 `owner_id=1 + notion_database_id`，当前总计 81 个 chunks、7 个页面。
+- 重启 Agent 后完成私有 ES 检索 smoke test，返回真实页面：`面试当中的项目问题`、`DataAgent项目`、`实习当中的ai沉淀` 等。
+- 创建 `review_id=18` 进行真实 DeepSeek 在线验收：
+  - `status=completed`，`knowledgeStatus=fresh`；
+  - 2 道题，评分为 `7/10`、`5/10`，平均分 `6/10`；
+  - citation 出现真实 Notion 页面标题和 URL，不再是 `fixture-message-platform`；
+  - 2 个 candidate findings 和 2 个 pending 训练行动均成功持久化。
+- 在线验收产物：`/tmp/interview-review-real-e2e-20260721/real-notion-20260721/final.json`。
+- 补充 `agent-service/.env.example` 的真实 Notion / Elasticsearch 配置模板。
+
+### 当前边界
+
+- 当前 embedding 仍是本地确定性 feature-hashing provider，已满足私有检索链路验收，但不代表真实语义 embedding 质量已经完成评估。
+- 当前真实模型仍可能省略逐题 `understanding`、`strengths`、`weaknesses` 和 `missingKeyPoints`，这是报告语义质量的后续优化项。
+- `goal_update` / `plan_update` 仍处于 pending，本次未执行 accept 事务验收。
+
+### 下一步
+
+- 用户确认本次真实 Notion citation 闭环后，再推进 pending action accept 在线验收或逐题字段完整性增强。
+
+## 2026-07-21（Stage 13：第二次真实 DeepSeek 在线报告验收）
+
+### 今日目标
+
+- 使用当前 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`，重新跑通一次本机完整的面试复盘异步报告链路。
+
+### 今日完成
+
+- 启动并检查本机 Go API、Agent 和 MySQL；健康检查均通过。
+- 创建新的复盘 session：`review_id=17`，上传自由文本 `.md` 问答，完成解析、草稿保存和异步分析。
+- 确认本次分析实际调用真实 DeepSeek，未使用确定性评分 fallback；任务一次轮询后完成。
+- 真实报告验收结果：
+  - `status=completed`；
+  - `knowledgeStatus=fresh`；
+  - 2 道题，逐题评分 `7/10`、`3/10`；
+  - 整场平均分 `5/10`；
+  - 2 个语义化 candidate findings：消息平台重构深度不足、缓存设计缺乏系统性思考；
+  - 2 个 `pending` 训练行动：1 个 `plan_update`、1 个 `goal_update`；
+  - 报告包含回答、简历和 Notion citation，Markdown 报告已持久化到 session。
+- 本次在线验收产物保存在 `/tmp/interview-review-real-e2e-20260721/online-rerun-20260721/final.json`。
+
+### 当前边界
+
+- 真实模型仍有部分字段没有按冻结契约充分填充：逐题 `understanding` 使用默认提示，部分 `strengths`、`weaknesses`、`missingKeyPoints` 为空，说明兼容层虽然保证了报告可落库，但不能替代模型的完整语义输出。
+- 本次 Agent 运行环境未配置真实 Notion database / Elasticsearch 开关，因此 Notion 引用仍来自本地 fixture；本次验收证明的是“真实 DeepSeek + 本地简历检索 + fixture Notion 引用”的在线报告闭环，不等同于真实 Notion 数据库验收。
+- `goal_update` / `plan_update` payload 已进入 pending，但本次未执行 accept；后续需要单独验证真实 action payload 能否被 Go 事务正确确认写入。
+
+### 下一步
+
+- 用户确认本闭环产出后，再决定是先修正逐题默认字段和 action payload 规范，还是继续做 pending action accept 在线验收。
+
+## 2026-07-21（Stage 13：真实 LLM 输出语义校验补强）
+
+### 今日目标
+
+- 针对真实 DeepSeek 返回的 f1/f2 占位 finding、不可读 newFindings 和空 action payload，补强 prompt、兼容层和执行前校验。
+
+### 今日完成
+
+- interview_review_llm.py：
+  - prompt 明确禁止序号型 fingerprint，要求可读的 finding 标题、观察和新发现描述。
+  - 已知旧返回中的 id/fingerprint/findingId 做语义 fingerprint 归一化，并将 newFindings 中的占位标识转换为 finding 描述。
+  - 对 goal_update / plan_update payload 增加字段白名单、目标类型、必填描述和任务标题校验；不完整 payload 只进入一次 repair，不再进入 Go action 保存。
+  - 直接拒绝新的 f1/f2/finding-1/weakness-1 等占位 fingerprint。
+- interview_review_action.go：确认前进一步拒绝缺少描述、来源或状态的计划/目标 payload，避免历史或异常 Agent 输出生成不可执行训练数据。
+- 增加 Python/Go 回归测试，覆盖占位 fingerprint、不可读新发现、空 action payload 和不完整 plan payload。
+
+### 验收结果
+
+- agent-service/.venv/bin/python3.14 -m unittest discover -s tests -p test_*.py：109/109 通过。
+- GOCACHE=/tmp/personal-profile-go-cache go test ./...：通过。
+- npm run type-check：通过。
+- npm run harness:check：0 errors；Gate C/E/F warning 按 Harness 规则保留，未由 AI 代勾。
+- git diff --check：通过。
+
+### 当前边界
+
+- 真实模型仍可能在严格契约失败时进入一次 repair；repair 再失败则保持 failed/analysis，不使用确定性评分冒充模型结果。
+- 当前 analyze 契约仍未提供独立历史画像、历史强项和历史薄弱点输入，因此历史比较只能由模型明确标记为缺少基线。
+
+### 下一步
+
+- 继续做一次真实 DeepSeek 输出回归，重点确认 semantic finding、可执行 action payload 和报告 Markdown 的实际展示；不新增双人录音、实时对答或临时简历上传。
+
+## 2026-07-21（Stage 13 Day 14：真实 DeepSeek 复盘分析闭环）
+
+### 今日目标
+- 将面试复盘第二阶段从确定性评分切换为真实 DeepSeek 结构化分析，并保留服务端检索、引用和 Markdown 边界。
+
+### 今日完成
+- 新增 `agent-service/app/services/interview_review_llm.py`：复用 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`，接入 `ChatOpenAI`，定义严格的复盘 JSON 适配器。
+- 分析上下文由服务端按题构造：当前 Q&A、简历检索 chunk、Notion 检索 chunk、公司、岗位、轮次、JD 摘要和可编辑简历摘要；模型只接收 source key，不接收服务端生成的 URL/路径元数据。
+- 默认 `analyze_interview_review()` 已改为真实 LLM 路径：模型负责逐题评分、理解判断、优缺点、改进建议、整场总结、candidate findings 和 pending action 建议；服务端重新计算平均分、生成 Markdown、组装 citation。
+- 保留确定性分析实现为明确命名的 legacy 函数，默认链路不再调用它，也不以确定性评分作为 LLM 失败 fallback。
+- 对 LLM 非法 JSON、Pydantic 契约错误、question ID 错位、伪造/重复 citation、非法 finding/action 执行一次 repair；repair 仍失败时向上抛出 `interview_review_llm_invalid_response`，由现有 Go 异步状态机进入 `failed/analysis` 并支持 retry。
+- 新增真实 LLM adapter 的 fake 测试，覆盖正常 JSON、JSON fence、一次修复、伪造 citation 修复和二次失败；既有分析测试改为 fake LLM 注入，避免访问 DeepSeek 网络。
+- 修正测试隔离：分析/参考答案测试显式注入无简历命中，避免本地 `storage/` 中的用户简历向量影响断言。
+
+### 当时阻塞（已解除）
+- 系统 Python 3.9 无法写入 macOS 用户级 pyc 缓存；改用项目 `.venv` 运行测试，并用 `PYTHONDONTWRITEBYTECODE=1` 做全量验证。
+- 旧分析测试默认依赖确定性评分；改为 fake LLM 后保留原有评分锚点、引用和 owner 隔离断言，未让测试发起真实网络请求。
+
+### 关键决策
+- 本闭环不新增 API 或数据库表；沿用现有 `ready → analyzing → completed/failed` 状态机和 retry 接口。
+- 当前 `InterviewAnalyzeRequest` 没有独立 profile/history 字段，因此本轮只向模型明确传递“当前契约没有历史基线”，不伪造历史强弱项；后续如要真正比较历史，需要先冻结契约或安全读取既有历史来源。
+- 引用元数据仍完全由服务端 allowlist 生成；模型输出非法引用不会被接受。
+
+### 验证结果
+- `agent-service/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`：107/107 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run harness:check`：0 errors；Stage 13 Gate C/E/F 仍按 Harness 规则保留 warning，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### 明日第一步
+- 用户复核本闭环产物；确认后再推进真实 DeepSeek API/浏览器端分析验收，并根据真实返回调整 prompt/repair 或补历史画像上下文契约。
+
 ## 使用方式
 
 每天结束前更新一次，重点记录事实、阻塞和下一步，不写流水账。
@@ -15,7 +303,7 @@
 ### 今日完成
 - 
 
-### 当前阻塞
+### 当时阻塞（已解除）
 - 
 
 ### 关键决策
@@ -3158,3 +3446,839 @@
 - 发现从复盘列表进入详情页时顶部没有“开始分析”入口；已在详情页状态标签旁补充“开始分析/重新分析”按钮。
 - 详情页 `ready` 状态调用 analyze，`failed/analysis` 状态调用 retry；启动成功后直接在当前详情页进入自动轮询。
 - `npm run type-check`、`npm run harness:check`、`git diff --check` 通过。
+
+## 2026-07-19（Stage 13 面试复盘学习闭环去图谱设计确认）
+
+### 今日目标
+- 根据用户对知识图谱价值和 weakness 可信度的反馈，重新设计面试复盘到学习训练的闭环。
+
+### 今日完成
+- 用户确认不把 weakness 作为 AI 已知事实、永久节点或任务完成后的自动解决状态。
+- 用户确认采用“复盘发现 + 用户确认训练行动 + 学习计划/任务/进度 + 下一次复盘重新验证”的闭环。
+- 新增设计文档 `docs/superpowers/specs/2026-07-19-interview-review-learning-loop-without-knowledge-graph-design.md`。
+- 明确 Stage 13 复盘链路移除对 `knowledge_node` / `knowledge_edge` / 图谱同步的依赖；知识图谱剩余入口、API、migration 和 Agent 工具另行盘点后再删除。
+
+### 当前阻塞
+- 新的复盘发现和待确认训练行动 API/schema 尚未冻结，按 Harness 规则暂不开始业务编码。
+- 新方案 Gate C 尚未由用户确认；本日志不代勾。
+
+### 关键决策
+- 第一版不新增复杂 weakness 表；复盘发现先作为报告结构化字段保存，待跨复盘查询需求明确后再评估独立表。
+- 用户确认后的正式写入目标是 `learning_goal`、`learning_plan`、`learning_task`；Agent 不直接写入正式学习数据。
+- 任务完成只提供训练行为证据，下一次复盘仍需根据新回答证据判断改善、仍有缺口或再次出现。
+
+### 下一步
+- 用户确认新方案 Gate C 学习清单后，冻结新的 API/schema 契约，再启动一个隔离 worktree 的实现 subagent。
+
+### Gate 状态
+- [x] Stage 13 面试复盘去图谱闭环设计已由用户确认。
+- [x] 新复盘发现 / 训练行动 API 与 schema 已冻结为 `report.findings[]` + `interview_review_action`。
+- [x] 新方案 Gate C 已由用户亲自确认；本日志记录确认，不代替用户操作 stage-plan 勾选。
+- [x] 代码实现已进入 Stage 13 Day 8：Agent findings/actions、Go action 持久化与确认事务、前端训练行动卡片。
+
+## 2026-07-19（Stage 13 Day 8：无图谱训练行动闭环）
+
+### 今日目标
+- 将复盘候选待加强项和训练行动接入学习目标/计划/任务闭环，不创建或确认知识图谱数据。
+
+### 今日完成
+- Python Agent：
+  - `report.findings[]` 固定为带题目/引用证据的 `candidate` 观察，不宣称已确认 weakness。
+  - `suggestions[]` 只允许 `goal_update` / `plan_update`，同一复盘按 fingerprint 去重，保留无个人证据时的 `missing` / `ai_general` 降级。
+  - 增加未知字段、重复 citation、响应 allowlist、候选语义和确定性去重测试。
+- Go 后端：
+  - 新增 `interview_review_action` migration/model/repository。
+  - analyze 解析并校验 findings、题目/引用证据和 action payload；在保存 report/question/citation 的同一事务中创建 pending action，并回填 `report.actionSuggestionIds`。
+  - 新增详情 `actions`、accept/reject 路由；accept 事务性写入 owner 范围内的 `learning_goal` 或 `learning_plan` / `learning_task`，不调用知识图谱代码。
+  - 复盘删除时 pending action 变为 `expired`；同一 fingerprint/action/payload 使用服务端 dedupe key，重复分析不重复创建。
+- 前端：
+  - 增加 findings/actions 类型和 accept/reject client。
+  - 详情页展示候选待加强项、证据题目/引用、训练行动目标/计划内容；pending 行动支持确认/拒绝，成功刷新，重复点击禁用，失败显示错误。
+  - 删除右栏占位文案，复盘详情不使用知识图谱或“已确认 weakness”文案。
+
+### 验收结果
+- `.venv/bin/python -m unittest discover -s tests`：38/38 通过。
+- Agent `py_compile`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go build ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run build`：通过；仅保留项目既有 ESLint、Browserslist 和 metadata warning。
+- `npm run harness:check`：通过，0 errors；Gate C/E/F 仍由用户共同确认，未由 AI 代勾。
+- `git diff --check`：通过。
+- 数据库/curl 验收未完成：本机 MySQL brew 服务状态显示 started，但 `/tmp/mysql.sock` 不可连接；因此尚未应用 `0008_interview_review_action.sql` 或启动 Go+Agent 做真实 accept 联调。
+
+### 当前阻塞
+- 仅本机 MySQL 服务/socket 不可用，阻塞 migration、curl 和浏览器登录态的真实后端闭环验收；代码编译和离线测试无阻塞。
+
+### 关键决策
+- Stage 13 复盘行动完全使用 `interview_review_action`，Stage 12 `knowledge_suggestion`、`knowledge_node`、`knowledge_edge` 保持原功能，不从本轮复盘链路调用。
+- 完成训练任务不自动改变 finding 状态；下一次复盘根据新回答证据重新判断改善、仍有缺口或训练后再次出现。
+
+### Gate 状态
+- [x] Agent findings/actions 结构化输出、allowlist、去重和无证据降级已通过自动化测试。
+- [x] pending action 的 owner/review 隔离、payload 白名单、accept/reject 路由和事务写入已通过 Go 编译/单元测试。
+- [x] 前端 findings/action 展示与确认交互已通过 type-check/build。
+- [ ] MySQL migration、curl accept/reject、删除过期 action 和重复分析的真实联调留待数据库恢复后验收。
+- [ ] 桌面/移动端浏览器登录态验收留待数据库和服务启动后共同完成。
+
+## 2026-07-19（Stage 13 Day 8：本轮开发收束）
+
+### 收束范围
+- 本轮收束“面试复盘发现 → 无图谱训练行动”的代码闭环，不继续推进真实 Notion/Supabase RAG。
+- Stage 13 整体仍保持进行中；未将 Gate E/F 标记为完成。
+
+### 收束结论
+- `report.findings[]` 为空时，`interview_review_action` 为空是合法状态，前端应显示“暂无训练行动”；确认/拒绝按钮只在存在 `pending` action 时出现。
+- 当前代码自检已通过：Python 38/38、Go test/build、前端 type-check/build、Harness 0 errors、diff check。
+- 真实 MySQL migration、curl accept/reject、删除过期 action、重复分析和浏览器登录态验收仍未完成。
+- 真实 Notion API、Supabase 私有向量索引和生产级 RAG provider 仍未接入；当前 Agent 使用可替换的本地 fixture retriever。
+
+### 下一阶段范围
+- 先完成真实 Notion 页面同步、Supabase 私有向量索引和 owner 隔离检索，再补真实页面引用的 curl/浏览器 Gate E。
+
+## 2026-07-19（Stage 13 验收收尾）
+
+### 今日目标
+- 完成 Stage 13 当前代码闭环的服务、数据库、浏览器和自动化验收，核对是否可以宣告 Gate E/F 完成。
+
+### 今日完成
+- 真实联调证据已确认：MySQL 应用 `0008_interview_review_action.sql` 后，Go + Agent 完成复盘创建、草稿保存、异步分析、完成态轮询、报告持久化和 action 生成；action accept 写入 1 个学习计划和 1 个任务，reject、删除过期、重复分析去重和图谱不写入均通过。
+- Agent 解析接口已验证 `.txt`、`.md`、`.docx`、`.pdf`；`pypdf==5.9.0` 已安装在 `agent-service/.venv`，服务必须使用该虚拟环境的 Python 启动。
+- 浏览器已验证 owner 登录、复盘列表、完成态详情、逐题报告、Notion 页面标题与 URL 来源链接、参考答案生成结果，以及无候选 finding 时的“暂无训练行动”空状态。
+- 自动化检查：Agent 38/38 tests、Go test/build、`npm run type-check`、`npm run harness:check`（0 errors）和 `git diff --check` 通过。
+
+### 当前阻塞
+- 本轮收尾时临时 Go/Agent 进程和 MySQL socket 已不可从当前 shell 重新连接，因此没有把收尾命令误记为新的 curl 证据；前述真实联调证据来自服务仍运行期间的同一验收闭环。
+- Codex in-app Browser 不支持文件选择器上传，Chrome 扩展会话在当前环境不可用，因此未能在本轮浏览器会话中重复执行“选择本地文件 → 上传并解析”。解析四种格式和后续草稿/分析流程已有 API/联调证据。
+- Stage 13 的真实 Notion API、Supabase 私有向量索引、trace/eval 回归集、冲突/无命中/owner 隔离全量验收仍未完成；Stage 13 整体不能宣告 Gate E 全部通过。
+
+### 关键决策
+- 不因部分自动化和浏览器详情页通过而代勾 Gate C；用户已确认学习内容，但 `stage-plan.md` 的 Gate C 仍由用户自行勾选。
+- 不把当前 fixture Notion 引用视为真实 Notion/Supabase 生产闭环；保留为页面级来源展示和引用 allowlist 的验收证据。
+- 不代勾 Gate F；本次只补充事实日志和可复用踩坑，待用户复核后再决定阶段归档。
+
+### Gate 状态
+- [x] 代码闭环：findings/actions 结构化输出、无图谱确认边界、前端展示和确认交互已通过自动化检查。
+- [x] 离线/历史真实证据：四种格式解析、分析状态机、引用/参考答案、accept/reject/delete-expire/dedupe 已完成验证。
+- [x] 浏览器详情证据：登录、列表、完成态报告、逐题证据、来源链接、参考答案和空训练行动状态可见。
+- [ ] 浏览器上传闭环：受当前浏览器能力限制未重复完成本轮文件选择器操作。
+- [ ] Stage 13 全量 Gate E：真实 Notion/Supabase、trace/eval、冲突/无命中/隔离和桌面/移动上传验收仍待后续闭环。
+- [ ] Gate F：等待用户复核 `progress-log.md` / `pitfalls.md` 后归档。
+
+### 下一步
+- 若要宣告 Stage 13 整体完成，先恢复 MySQL/Go/Agent 服务，再接入真实 Notion 页面同步与 Supabase 私有索引，并按未完成 Gate E 清单逐项补验。
+
+## 2026-07-19（Stage 13 Day 9：私有 Notion provider/sync 边界）
+
+### 今日目标
+- 在不触碰现有复盘 action 闭环的前提下，把 Agent 的 fixture-only 私有 Notion 检索推进为可替换的 provider/sync 边界。
+
+### 今日完成
+- 在隔离 worktree `feature/stage13-notion-sync` 实现并合并 commit `6473cfe`：
+  - 新增可注入 transport 的 `NotionHttpProvider`，覆盖 database query 和 page block children 的 `has_more/next_cursor` 分页。
+  - 解析 page id、title、URL、`last_edited_time` 和 rich text，按页面内容生成稳定 `content_hash`。
+  - 新增 `sync_notion_pages` 增量同步函数，按 `owner_id + notion_database_id` 双重过滤；未变化页面跳过，内容或编辑时间变化时重建 chunks。
+  - 重复游标、缺少 page id、非法响应和 transport 异常均 fail closed 为 `unavailable`，不回退公开索引；保留 `FixtureNotionRetriever` 原有行为。
+- 新增离线测试，覆盖数据库/Block 分页、HTTP transport 注入、游标和响应错误、owner/database 隔离、增量 skip/rebuild 和重复 page id。
+
+### 验收结果
+- Agent `.venv/bin/python -m unittest discover -s tests`：44/44 通过。
+- Agent 改动文件 `py_compile`：通过。
+- `npm run harness:check`：通过，0 errors；Gate C/E/F 保持由用户共同确认，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+- [x] 私有 Notion provider 的分页、页面字段解析、fail-closed 和 owner/database 双重隔离已通过离线测试。
+- [x] 页面内容 hash 与 `last_edited_time` 的增量 skip/rebuild 已通过离线测试。
+- [ ] provider 尚未接入真实 Notion token、Supabase/pgvector 持久化或 analyze 默认运行时；真实页面引用、索引同步和 owner 隔离仍待 Gate E 联调。
+
+### 下一步
+- 在用户确认本闭环产出物后，进入真实 Notion 页面同步和私有 Supabase 索引接入；继续保持公开 Chat 与私有索引物理隔离，并补真实 API/浏览器验收。
+
+## 2026-07-19（Stage 13 Day 10：Elasticsearch 私有混合检索边界）
+
+### 今日目标
+- 将 Stage 13 私有 Notion 派生索引从 Supabase/pgvector 方案切换为 Elasticsearch 8.x + IK，并完成可测试的检索 provider 小闭环。
+
+### 今日完成
+- 用户确认：MySQL 继续作为业务数据库；Notion RAG chunk 放入 Elasticsearch，支持中文分词、BM25 + dense vector 混合检索、复杂排序和后续扩展。
+- 用户提供并确认 Notion 证据库候选 Database ID：`3a035a30478d8058b91ccae5f93a54f3`；该值只记录在本地环境变量，不写入仓库。
+- 更新 Stage 13 schema/spec/SDD：
+  - ES alias `private_notion_chunks_current` 指向版本索引 `private_notion_chunks_v1`；
+  - 冻结 IK analyzer、`dense_vector(1536)`、BM25/RRF、owner/database 硬过滤、citation allowlist、增量同步和 fail-closed 规则；
+  - 明确 ES 是可重建私有检索缓存，MySQL 是业务真源，不对浏览器开放。
+- 在隔离 worktree `feature/stage13-es-index` 实现并合并 commit `f00ea3c`：
+  - 新增可注入 `ElasticsearchTransport` / `HttpxElasticsearchTransport`；
+  - 新增 `ElasticsearchNotionRetriever`，无 embedding 时 BM25 检索，有 embedding 时使用 standard + kNN 的 RRF 请求；
+  - 所有分支强制过滤 `owner_id + notion_database_id`，解析和 scope mismatch 均 fail closed，不使用公开索引。
+- 新增离线测试，覆盖 RRF body、BM25 降级、命中 DTO、空结果、非法响应、transport 异常、owner 泄漏和公开 alias 拒绝。
+
+### 验收结果
+- Agent `.venv/bin/python -m unittest discover -s tests`：51/51 通过。
+- ES provider 改动文件 `py_compile`：通过。
+- `npm run harness:check`：通过，0 errors；Gate C/E/F 仍由用户共同确认，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+- [x] Elasticsearch 私有 retriever 的 BM25/RRF 请求、owner/database 隔离和 fail-closed 已通过离线测试。
+- [x] MySQL/ES/Notion 数据边界及 alias/mapping 契约已同步到 Harness 与 SDD。
+- [ ] ES 真实实例、IK 插件、真实 Notion 同步、embedding provider 和 analyze 默认运行时接线尚未完成。
+
+### 下一步
+- 在用户确认本闭环产出物后，进入 ES 本地实例/IK 验证与真实 Notion 页面同步，随后把 provider 接入 analyze，并补真实页面引用和 owner 隔离 Gate E。
+
+## 2026-07-19（Stage 13 Day 11：可选 ES 运行时与 Agent 接线）
+
+### 今日目标
+- 在不影响默认离线 fixture 测试的前提下，增加本地 Elasticsearch + IK 运行配置，并让 Agent 在显式启用 ES 时使用私有 retriever。
+
+### 今日完成
+- 新增 Agent 配置项：`ELASTICSEARCH_ENABLED`、`ELASTICSEARCH_URL`、`ELASTICSEARCH_API_KEY`、`ELASTICSEARCH_INDEX_ALIAS`、`NOTION_TOKEN`；Notion Database ID 继续只从 `NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID` 环境变量读取。
+- 新增 `notion_retriever_factory.py`：默认保持 fixture；只有显式开启 ES 且 URL 合法时才构造 `ElasticsearchNotionRetriever`，import 和离线测试不会触发网络。
+- Docker Compose 增加 opt-in `es` profile：Elasticsearch 8.15.3 单节点、named volume、健康检查；默认启动不依赖 ES。
+- 新增 `elasticsearch/Dockerfile`，构建时安装版本匹配的 IK 插件；新增本地启动说明。
+- 当前主分支提交 `f6891c6`，保留已有用户未提交业务修改。
+
+### 验收结果
+- Agent `.venv/bin/python -m unittest discover -s tests`：45/45 通过。
+- 改动 Python 文件 `py_compile`：通过。
+- `docker compose config` / `docker compose config --profiles`：通过，列出 `es` profile。
+- `git diff --check`：通过。
+- `docker compose --profile es build elasticsearch`：未通过，访问 `docker.elastic.co` 拉取 8.15.3 基础镜像时超时；未伪造 ES/IK 运行成功证据。
+
+### 当前阻塞
+- 本机 Docker daemon 已可用，但当前环境访问 `docker.elastic.co` 超时，因此尚未完成真实 ES 节点、IK analyzer 和 mapping 的运行验收。
+- `NOTION_TOKEN`、`ELASTICSEARCH_API_KEY` 尚未配置，本轮未调用真实 Notion API，也未执行真实页面同步或 bulk index。
+
+### Gate 状态
+- [x] ES 运行配置、环境变量边界、默认 fixture fallback 和显式 retriever 工厂已通过自动化测试。
+- [x] Docker Compose 配置和 ES profile 静态校验通过。
+- [ ] Elasticsearch 镜像/IK、真实 Notion 同步、ES mapping、bulk chunk、混合检索和 analyze 真实接线留待 Gate E。
+
+### 下一步
+- 先解决镜像拉取或改用可访问的 ES 运行环境，验证 IK analyzer 和 alias/mapping；然后配置本地 Notion token，执行页面分页同步、chunk bulk 写入和真实 citation/owner 隔离验收。
+
+## 2026-07-20（Stage 13 Day 11 闭环补充：本地 Elasticsearch + IK 验收）
+
+### 今日目标
+- 解决本地 Elasticsearch 基础镜像拉取和 IK 插件构建阻塞，完成 ES + IK 运行验收。
+
+### 今日完成
+- 通过手机热点多次重试后，成功拉取 `docker.elastic.co/elasticsearch/elasticsearch:8.15.3`，镜像 digest 为 `sha256:01c1732062b4a846c5ca687b0094b89bad0bfed00c6d71626db32fb8f3131a78`。
+- 修正 `elasticsearch/Dockerfile`：IK 插件下载路径改为官方 `analysis-ik/stable/` 目录，保留 `IK_VERSION` 文件名校验边界。
+- 成功构建 `personal-profile-elasticsearch:8.15.3-ik`，安装 `analysis-ik 8.15.3`。
+- 启动 `personal-profile-elasticsearch-1`，健康检查为 `healthy`；Elasticsearch 版本 `8.15.3`、集群状态 `green`。
+- `_analyze` 使用 `ik_max_word` 成功将“消息平台失败补偿”切分为“消息 / 平台 / 失败 / 补偿”。
+
+### 当前阻塞
+- 尚未创建 `private_notion_chunks_v1` mapping 和 `private_notion_chunks_current` alias。
+- 尚未配置真实 Notion token、embedding provider，也未执行真实页面同步、bulk 写入和 analyze 联调。
+
+### 验收结果
+- `docker compose --profile es build --progress=plain elasticsearch`：通过。
+- `docker compose --profile es ps`：ES 容器 `healthy`。
+- Elasticsearch 版本、cluster health、`analysis-ik` 插件和中文 analyzer：通过。
+- `npm run harness:check`：0 errors；Gate C/E/F 未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+- [x] Elasticsearch 镜像、IK 插件和中文 analyzer 本地运行验收通过。
+- [ ] mapping/alias、真实 Notion 同步、embedding、bulk chunk、混合检索和 analyze 默认运行时仍待后续 Gate E 闭环。
+
+### 下一步
+- 在用户确认本闭环产出物后，创建并验证私有索引 mapping/alias，再进入真实 Notion 页面分页同步。
+
+## 2026-07-20（Stage 13 Day 11：私有索引 mapping/alias bootstrap）
+
+### 今日目标
+- 为已冻结的 Elasticsearch 私有 Notion 索引补齐可重复执行的 mapping/alias 初始化闭环。
+
+### 今日完成
+- 新增 `elasticsearch/index-mapping.json`，固定 `private_notion_chunks_v1` 的 IK analyzer、strict mapping、owner/database 字段、page/chunk 兼容字段和 1536 维 cosine dense vector。
+- 新增 `elasticsearch/bootstrap-private-index.sh`：索引和 alias 名称固定，不接受动态目标；首次创建、重复执行、mapping/settings 校验和错误 alias 拒绝覆盖均 fail-closed。
+- 更新 `elasticsearch/README.md`，补充 ES healthy 后的 dry-run 与 bootstrap 命令。
+- 修复 Bash `set -u` 下空认证参数数组问题；幂等校验忽略 Elasticsearch 为 dense vector 自动补充的 `index_options`，仍严格校验契约字段。
+
+### 验收结果
+- `bash elasticsearch/bootstrap-private-index.sh --dry-run`：通过。
+- `jq empty elasticsearch/index-mapping.json`、`bash -n elasticsearch/bootstrap-private-index.sh`、`git diff --check`：通过。
+- 本地 Elasticsearch 8.15.3 + IK：容器 healthy；首次 bootstrap 与第二次重复 bootstrap 均返回成功。
+- `private_notion_chunks_current` alias：仅指向 `private_notion_chunks_v1`。
+- `_analyze` 使用 `private_notion_zh` 将“消息平台失败补偿”切分为“消息 / 平台 / 失败 / 补偿”。
+- Agent tests：54/54；Go test/build、`npm run type-check`、`npm run build`、`npm run harness:check`：通过。Harness 仍只报告 Gate C/E/F 的用户共同确认 warning，0 errors。
+
+### 当前阻塞
+- 真实 Notion token、embedding provider、bulk chunk 写入和 analyze 默认运行时接线仍未完成；本闭环只完成私有索引初始化，不把本地 mapping 验收当作真实 Notion 同步验收。
+
+### 下一步
+- 配置本地 Notion token，接入页面分页同步、chunk bulk upsert、embedding 和 citation/owner 隔离的真实 analyze 联调。
+
+## 2026-07-20（Stage 13 Day 11：Notion chunk bulk 写入边界）
+
+### 今日目标
+- 将已解析的私有 Notion chunks 接入 Elasticsearch bulk upsert/delete 边界，保持 owner/database 隔离和可重建缓存语义。
+
+### 今日完成
+- 扩展 `HttpxElasticsearchTransport`：增加 NDJSON bulk 和 delete-by-query 请求，保留现有 search 行为。
+- 新增 `elasticsearch_notion_index.py` 的 `ElasticsearchNotionIndexWriter`：
+  - 服务端生成稳定文档 ID：`interview-notion:<owner>:<database>:<page>:<chunk>`。
+  - 更新页面先按 owner/database/page 三层条件 delete-by-query，再 bulk index 到固定私有 alias。
+  - 支持无 embedding 的 BM25 文档和严格 1536 维有限数值向量。
+  - 处理页面删除、空 bulk、重复 ID、越权 chunk、bulk/delete failures，并 fail closed。
+- 新增 6 组 writer 单元测试，覆盖 NDJSON payload、固定 alias、隔离过滤、embedding、delete-only 和失败响应。
+
+### 验收结果
+- `tests.test_elasticsearch_notion_index` + `tests.test_elasticsearch_notion`：13/13 通过。
+- Agent 全量测试：60/60 通过。
+- 新增/修改 Python 文件 `py_compile`：通过（使用临时 pycache 目录）。
+- 本地 ES smoke：真实写入 1 个临时 chunk，读取字段成功；delete-only 清理后文档返回 HTTP 404。
+- Go test/build：通过；`npm run harness:check`：0 errors；`git diff --check`：通过。
+
+### 当前阻塞
+- 真实 Notion token 和 embedding provider 尚未配置；本闭环验证了 ES HTTP/bulk 边界，但尚未执行真实 Notion 页面分页同步和 bulk 全量导入。
+
+### 下一步
+- 接入 Notion provider fetch → chunk → embedding → `ElasticsearchNotionIndexWriter` 的同步编排，并补真实页面/删除/owner 隔离验收。
+
+## 2026-07-20（Stage 13 Day 11：Notion → chunk → ES 同步编排）
+
+### 今日目标
+- 将现有 Notion 分页 provider、增量 chunker 和 ES writer 串成可注入的私有索引同步编排。
+
+### 今日完成
+- 新增 `notion_index_sync.py`：
+  - 调用现有 Notion page source 和 `sync_notion_pages`。
+  - 重新校验 provider 返回的 owner/database scope，发现漂移立即 fail-closed。
+  - 只把 created/updated page chunks 交给 writer，skipped pages 不重复写入。
+  - 根据现有 scope chunks 与本次页面集合计算删除 page IDs。
+  - embedding provider、writer 均通过 protocol 注入，异常返回 unavailable，不报告成功。
+- 新增 `test_notion_index_sync.py`，覆盖增量更新、跳过未变页面、删除页面、scope mismatch、provider/embedding/writer failure 和 malformed response。
+
+### 验收结果
+- 同步编排测试：12/12 通过。
+- Agent 全量测试：66/66 通过。
+- Python `py_compile`、Go test/build、`npm run build`、串行 `npm run type-check`、`npm run harness:check`、`git diff --check`：通过。
+
+### 当前阻塞
+- 真实 Notion token 和 embedding provider 尚未配置；当前闭环只验证可注入同步编排和离线隔离行为，尚未执行真实页面分页同步。
+
+### 下一步
+- 配置本地凭据后执行真实 Notion fetch → chunk → embedding → ES bulk 全量同步，并补页面更新、删除、引用 allowlist 和 owner 负例验收。
+
+## 2026-07-20（Stage 13 Day 11：真实 Notion → Elasticsearch 同步验收）
+
+### 今日目标
+- 使用真实 Notion integration 和已启动的 Elasticsearch 私有 alias，完成一次安全的页面分页、chunk、BM25-only bulk 同步，并验证 owner/database 隔离。
+
+### 今日完成
+- 真实读取本地环境中的 `NOTION_TOKEN` 和目标 database 配置；凭据未输出，也未写入仓库。
+- 发现目标库有 1 个空标题页面；provider 原先将其 fail-closed 为 `missing_page_title`。将无内容标题安全归一为 `Untitled`，并新增离线回归测试。
+- 真实 Notion API fetch 成功：8 个页面；只记录 page ID、标题、URL、最后编辑时间和正文字符数等验收元数据，不输出正文。
+- 真实 BM25-only 同步成功：8 个页面、79 个 chunks 写入 `private_notion_chunks_current`，未启用 embedding。
+- Elasticsearch scope count：`owner_id=1 + notion_database_id=目标库` 为 79；错误 owner 为 0；错误 database 为 0。
+- alias 验证通过：`private_notion_chunks_current` 仅指向 `private_notion_chunks_v1`；sample 仅读取 owner/database/page/title/url/chunk_index 元数据。
+
+### 验收结果
+- Agent 全量测试：67/67 通过。
+- `npm run harness:check`：0 errors；Gate C/E/F 仍按规则不由 AI 代勾。
+- `git diff --check`：通过。
+- 本地 Elasticsearch：healthy，cluster green；mapping/alias bootstrap 已通过。
+
+### 当前阻塞
+- 本次真实同步使用 `existing_chunks=()`，因此完成的是首次全量导入；当前代码仍缺 ES existing-chunk snapshot reader，跨进程的 skip/delete 增量行为尚未完成。
+- embedding provider、真实 analyze 默认运行时接线和浏览器 citation 联调仍未完成。
+
+### Gate 状态
+- [x] 真实 Notion fetch、页面分页与页面块读取成功。
+- [x] 真实 Notion chunks BM25-only bulk 写入成功。
+- [x] Elasticsearch owner/database scope 正例与负例通过。
+- [ ] 跨进程 incremental skip/delete、embedding、analyze 默认运行时和其余 Stage 13 Gate E 项待后续闭环。
+
+### 下一步
+- 等用户确认本闭环产出物后，再推进 ES existing-chunk snapshot reader 或真实检索/analyze 接线；不在本闭环中扩大范围。
+
+## 2026-07-20（Stage 13 Day 11：ES existing-chunk snapshot 与跨进程增量验收）
+
+### 今日目标
+- 为同步编排补齐私有 Elasticsearch existing-chunk snapshot reader，完成跨进程未变页面 skip、缺失页面 delete，并保持 owner/database 隔离。
+
+### 今日完成
+- 新增 `ElasticsearchNotionChunkSnapshotReader`：固定私有 alias，按 `owner_id + notion_database_id` 查询，使用 `search_after` 分页读取完整 chunk snapshot。
+- `sync_private_notion_index` 支持注入 snapshot reader；reader 失败、返回非法 chunk、scope mismatch 或与显式 chunks 同时传入时 fail-closed。
+- 增加 snapshot 的重复 `(page_id, chunk_index)`、分页游标不前进、非法字段和跨 scope 测试。
+- 修复已存在页面更新为空正文时的旧 chunk 清理：变更页面无新 chunk 时转为 delete-only。
+- 真实 ES + 真实 Notion 增量 smoke：当前 Notion 返回 7 个页面，ES 原有 6 个页面；临时写入 1 个 chunk 后，snapshot 读取 78 个原有 chunks，sync 结果 `indexed=0`、`skipped=6`、删除临时页面 1 个，最终 scope 仍为 78 chunks；临时数据已清理。
+
+### 验收结果
+- Agent 全量测试：75/75 通过。
+- Python `py_compile`：通过（使用临时 pycache 目录）。
+- `npm run harness:check`：0 errors。
+- `git diff --check`：通过。
+- 真实 ES scope count：78；临时 page count：0。
+
+### 当前阻塞
+- 当前 snapshot reader 已完成跨进程 skip/delete，但真实 Notion 页面集合从上次 8 个变为 7 个，ES scope 从 79 变为 78，说明真实数据发生了页面变化；本轮只按当前权威 Notion 集合同步，没有伪造“8 页面仍存在”。
+- embedding provider、真实 analyze 默认运行时和 citation 浏览器联调仍未完成。
+
+### Gate 状态
+- [x] existing-chunk snapshot 分页读取和 scope 隔离。
+- [x] 跨进程未变页面 skip。
+- [x] 缺失/临时页面 delete-only。
+- [x] 空正文更新的旧 chunk 删除逻辑（离线测试）。
+- [ ] embedding、analyze 默认运行时和其余 Stage 13 Gate E 项待后续闭环。
+
+### 下一步
+- 等用户确认本闭环产出物后，再进入 embedding 或真实 analyze 接线；保持每次只推进一个小闭环。
+
+## 2026-07-20（Stage 13 Day 11：本地确定性 embedding 与真实向量检索验收）
+
+### 今日目标
+- 在不向第三方发送私有 Notion 正文的前提下，完成本地 embedding -> ES dense_vector -> hybrid/kNN 检索 -> analyze citation allowlist 链路。
+
+### 今日完成
+- 新增 LocalDeterministicEmbeddingProvider：标准库 feature hashing，固定 1536 维、有限值、L2 归一化，跨进程稳定；新增 EMBEDDING_PROVIDER=local_deterministic 配置入口。
+- 统一同步 writer、snapshot reader、retriever 和 analyzer 使用同一 1536 维契约；analyze 查询侧现在会生成 query embedding。
+- Elasticsearch 8.15 本地 license 不支持 RRF 时，retriever 保留 RRF 首选并识别该 403，降级到同 scope 的 top-level query + knn hybrid 请求；普通网络/数据异常仍 fail-closed。
+- 对当前真实私有 scope 的 78 个 chunks 完成本地向量回填；每条文档 embedding 维度为 1536。
+- 真实向量检索返回 3 条私有 Notion 页面结果；错误 owner 返回 0 条。
+- 真实 ES-backed analyze 返回 knowledgeStatus=fresh、3 条 Notion 页面 citation；citation keys 全部通过服务端 allowlist。
+- 未调用阿里云或其他外部 embedding API；当前 1200 字符分块保持不变。
+
+### 验收结果
+- Agent 全量测试：82/82 通过。
+- 本地向量回填：78/78 文档成功写入 embedding。
+- 真实 hybrid 检索：命中 3 条；错误 owner：0 条。
+- 真实 analyze：fresh，Notion citation 3 条，allowlist 校验通过。
+- npm run harness:check：0 errors。
+- git diff --check：通过。
+
+### 当前阻塞
+- 本地确定性 embedding 只用于链路验证，不代表最终语义召回质量。
+- 后续接入阿里云前，需要新增真实 provider、密钥配置和私有数据出境验收；本轮不调用外部服务。
+- 其余 Stage 13 trace/eval、浏览器和正式全链路 Gate E 项仍待后续闭环。
+
+### Gate 状态
+- [x] 本地 embedding provider 固定维度和确定性测试。
+- [x] 真实 ES dense_vector 回填。
+- [x] hybrid/kNN 检索和 owner 隔离。
+- [x] ES RRF license fallback。
+- [x] ES-backed analyze 与 citation allowlist。
+- [ ] 阿里云真实 embedding provider、trace/eval、浏览器和其余 Stage 13 Gate E 项待后续闭环。
+
+### 下一步
+- 等用户确认本闭环产出物后，继续完成剩余 analyze/trace/浏览器链路；确认整体链路稳定后，再单独推进阿里云 provider 替换。
+
+## 2026-07-20（Stage 13：上传到报告与行动确认完整 E2E 验收）
+
+### 今日目标
+- 验证“登录 → 上传问答 → 解析 → 用户校正并保存 → 异步分析 → Notion 引用报告 → 参考答案 → action 确认/拒绝”的完整链路。
+
+### 今日完成
+- 使用真实本地 MySQL、Elasticsearch 私有 alias、Go backend 和显式启用本地确定性 embedding 的 Agent，完成 API 级完整 E2E。
+- 新建复盘 `review_id=10`，真实上传 Markdown 问答文档并解析出 2 题；保存校正后的草稿后进入 `ready`。
+- 异步分析轮询进入 `completed`；报告返回 `knowledgeStatus=fresh`，2 个问题、10 条引用，其中 6 条为带标题和 URL 的 Notion 引用，1 个 pending 训练行动。
+- 参考答案成功生成并持久化，返回 240 字符内容和 5 条 allowlist 引用。
+- 接受 action 后创建 1 个学习计划和 1 个任务；学习目标数量保持不变；知识图谱节点 `102→102`、关系 `63→63`，确认未写入图谱。
+- 独立验证 reject 分支 `review_id=11`：action 状态为 `rejected`，学习计划数量 `3→3`，未写入正式计划。
+- 浏览器验证登录、面试复盘列表和报告详情：Notion 页面标题/链接、逐题分析、参考答案和已确认训练行动均可展示。浏览器运行时不支持本地 file chooser，因此上传动作使用同一后端 API 完成，未伪造浏览器上传证据。
+
+### 当前阻塞
+- Stage 13 Gate C 仍需用户亲自学习并确认，AI 不代勾。
+- trace/eval 固定回归集、Notion 不可用/解析失败等负例的完整 Gate E 清单，以及浏览器原生文件选择上传仍未共同确认。
+- 本轮未接入阿里云 embedding；当前只验证本地 provider 的链路闭环，不代表最终语义召回质量。
+
+### 关键决策
+- 先冻结当前本地 embedding + 1200 字符分块的全链路结果，再单独评估阿里云 provider 和召回质量，不在本轮同时改变分块策略。
+- 浏览器上传受工具能力限制时，以同一接口的真实 API 验收作为事实证据，并明确记录限制。
+
+### 明日第一步
+- 用户复核本轮 E2E 产出物并共同确认 Gate E；确认后再决定是否补 trace/eval 负例，或进入阿里云 provider 评估。
+
+## 2026-07-20（Stage 13：hybrid 无命中边界修正与复验）
+
+### 今日目标
+- 修正 dense kNN 对无关问题返回随机近邻、进而误判个人证据的边界，并重跑真实正负检索链路。
+
+### 今日完成
+- 在 Elasticsearch 私有 hybrid 检索前增加同 owner/database scope 的 BM25 lexical gate，`minimum_should_match=30%`；lexical 无命中时不再进入 RRF/kNN。
+- 保留 RRF 首选与 license fallback，二者均受 lexical gate 保护；新增 vector 检索无 lexical 命中的回归测试。
+- Agent 全量测试由 82 项扩展并通过为 `83/83`。
+- 真实正例复验：`review_id=13` 完成，`knowledgeStatus=fresh`，6 条 Notion citation。
+- 真实无关题复验：`review_id=14` 完成，`personalEvidenceStatus=missing`，0 条 Notion citation，1 条 `ai_general` citation。
+
+### 当前阻塞
+- Stage 13 Gate C 仍需用户亲自学习并确认，AI 不代勾。
+- trace/eval 固定回归集和浏览器原生 file chooser 仍未共同确认；本轮浏览器已完成登录、列表、报告展示和来源链接验收。
+- 阿里云 embedding provider 尚未接入；当前只验证本地 provider 的链路与引用边界。
+
+### 关键决策
+- 将“lexical evidence gate + dense/hybrid”作为当前私有证据引用的最小安全边界；后续真实 embedding 评估仍需单独校准阈值，不与本轮分块策略一起变更。
+
+## 2026-07-20（Stage 13：TechSpar 借鉴方案与文档复盘边界确认）
+
+### 今日确认
+
+- 当前版本只聚焦上传对答文本后的面试复盘，不做音频上传、语音转写、双人/单人模式、实时 Copilot、模拟面试或自动追问。
+- 对答文件支持 `.txt` / `.md` / `.docx` / 可复制文字 `.pdf`；采用完全自由文本，由模型识别问题和回答，用户校正后再分析。
+- 简历作为用户长期材料独立维护：只接受不超过 20 MB 且文件头为 `%PDF-` 的 PDF，按用户目录保存，新简历替换旧简历并清除旧 `resume_chunk` 向量；使用 `pypdf` 提取、约 1000 字符分块、约 150 字符重叠，并按题检索简历片段。
+- 复盘采用“创建 session → 异步生成 → 前端轮询 → Markdown 结果页”的流程。逐题输出 0-10 分、评分理由、原话证据、理解判断、优缺点、改进建议、薄弱点和遗漏点；整场输出平均分、整体评价、历史对比、表达习惯、思维优势/短板、新旧问题与强弱项。
+- TechSpar 可借鉴的是异步 session、结构化 JSON、原话证据、重试/stale task 恢复和画像 `ADD / UPDATE / IMPROVE / NOOP` 合并思路；当前一次性文档 pipeline 不引入 LangGraph。
+
+### 当前阻塞
+
+- 当时 `api-contract.md` 和 `schema.md` 仍冻结着旧的“无数值评分”和“每次复盘简历可选上传”约束，不能直接据此继续写 handler、model 或 migration。
+
+### 下一步
+
+- 已完成 review session、resume_document、resume_chunk、逐题评分、整场总结、问答上传校正、resume 替换和异步轮询的 API/schema 重冻。下一步可进入简历上传与解析业务代码闭环。
+
+## 2026-07-20（Stage 13：API/schema 重冻完成）
+
+### 今日完成
+
+- `api-contract.md` 已冻结独立简历接口：PDF only、20 MB、`%PDF-` 文件头、owner 目录替换、旧 `resume_chunk` 清理、processing/ready/failed 轮询。
+- `schema.md` 已冻结 `resume_document` 元数据和 SQLite `memory_vectors` 的 `source_type=resume_chunk` 结构，约 1000 字符 chunk、150 字符 overlap、1536 维 embedding、owner/source 隔离。
+- Stage 13 逐题分析改为 0/3/5/7/10 评分锚点，强制评分理由、回答原话、理解判断、优缺点、改进建议和遗漏点；整场报告包含平均分、表达习惯、思维优势/短板和历史对比。
+- 问答 parse 接口不再接收简历；简历按题检索后注入分析上下文。保留 Notion 私有 ES、结构化 JSON、Go 状态机/幂等/事务/pending action 和无图谱边界。
+
+### 当前状态
+
+- Gate B 的两项契约重冻已完成；Gate C 已由用户确认。后续可分配业务代码 subagent。
+- 本轮尚未修改业务 handler、model、migration 或 Agent 实现。
+
+## 2026-07-21（Stage 13 Day 12：简历 PDF 处理小闭环）
+
+### 今日目标
+
+- 先完成独立简历处理的纯函数闭环：文件校验、pypdf 文本提取、段落感知分块和 overlap 验证。
+
+### 今日完成
+
+- 新增 `agent-service/app/services/resume_processor.py`：
+  - 只接受 `.pdf` 扩展名、20 MB 以内文件和 `%PDF-` 文件头。
+  - 使用 `pypdf==5.9.0` 提取可复制文字；空文本明确拒绝扫描 PDF/OCR。
+  - 默认按约 1000 字符分块并保留约 150 字符重叠，返回 sha256 和 chunk 元数据。
+  - 处理层保持无副作用，不保存文件、不写数据库，由后续应用层负责 owner 目录和向量替换事务。
+- 新增 `agent-service/tests/test_resume_processor.py`，覆盖非法扩展名、超大文件、伪造文件头、扫描 PDF、文本提取、分块 overlap 和 Unicode 文本。
+- 修正 PDF 测试夹具使用 ASCII 文本，避免 Type1 Helvetica 无法编码中文造成测试误报。
+
+### 验收结果
+
+- `agent-service/.venv/bin/python -m unittest -v tests/test_resume_processor.py`：7/7 通过。
+- `npm run harness:check`：0 errors；Gate C/E/F warning 保持事实状态，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：简历处理层的 PDF 扩展名、20 MB、文件头、pypdf 提取、扫描 PDF 拒绝和分块 overlap 已有定向测试。
+- [ ] Gate E：owner 目录存储、旧简历替换、旧 `resume_chunk` 清理、Embedding 和按题检索待下一闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再实现简历文件存储、替换事务和 SQLite `memory_vectors` 清理/写入。
+
+## 2026-07-21（Stage 13 Day 13：简历元数据 API 与 Agent 处理接线）
+
+### 今日目标
+
+- 将独立简历从纯处理层接到 Go resume_document 元数据、受保护的 PUT/GET API 和 Agent 异步处理状态。
+
+### 今日完成
+
+- 新增 backend/migrations/0009_resume_document.sql、backend/internal/model/resume_document.go 和 backend/internal/repository/resume_document.go。
+- 新增 backend/internal/handler/resume.go 并注册 PUT/GET /api/private/learning/resume。
+- PUT 接口完成 .pdf、20 MB、%PDF- 文件头校验，写入 processing 元数据并返回 HTTP 202；GET 不返回简历全文、真实路径或 embedding。
+- Go 后台异步调用 Agent /internal/learning/resume/process；Agent 使用既有 ResumeStore 完成 pypdf 提取、分块、Embedding、owner 目录写入和旧向量清理，再回写 ready/failed 与 chunk 数量。
+- 按重冻契约移除面试复盘 parse 链路中的临时简历上传字段，避免同一份简历同时走旧的“每次复盘上传”路径。
+- 增加 Go 简历文件校验、文件名清理和错误截断测试。
+
+### 验收结果
+
+- GOCACHE=/tmp/personal-profile-go-cache go test ./...：通过。
+- Python 简历处理/存储/Embedding 定向测试：15/15 通过。
+- Python py_compile：通过（使用临时 pycache 目录，避免系统缓存目录权限限制）。
+- git diff --check：通过。
+
+### Gate 状态
+
+- [x] Gate E：Go API 的 owner 鉴权路由、PDF/20 MB/文件头校验、202 processing 响应、Agent 处理接线和失败状态回写已完成代码与单测。
+- [ ] Gate E：真实 MySQL migration、Agent/Go 运行时上传轮询、按题简历向量检索和模型上下文注入待下一闭环。
+
+### 下一步
+
+- 先重新跑 Python/Go 定向测试，再实现简历向量按题检索并接入 interview analyzer；同时补齐前端独立简历管理入口。
+
+## 2026-07-21（Stage 13 Day 14：简历按题检索与评分上下文接入）
+
+## 2026-07-21（Stage 13 Day 15：前端独立简历管理入口）
+
+### 今日目标
+
+- 在现有面试复盘新建页加入独立简历的上传、替换和状态轮询，不恢复每次复盘临时上传简历。
+
+### 今日完成
+
+- private API 新增当前简历元数据类型，以及 GET/PUT 当前简历调用封装。
+- 面试复盘新建页新增“当前简历”卡片：显示未上传、处理中、已就绪和失败状态；显示文件名、版本、大小、分块数量和更新时间，不显示全文、真实路径或 embedding。
+- 前端上传入口限制 PDF 和 20 MB，上传后每 2 秒轮询状态；后端仍负责最终扩展名、大小和 PDF 文件头校验。
+- 保留问答文档独立上传；移除旧的“简历文档（可选）”临时上传控件，确保复盘解析只接收问答文档和 JD。
+
+### 验收结果
+
+- npm run type-check：通过。
+- npm run harness:check：0 errors；Gate C/E/F 仍按 Harness 事实显示 warning，未由 AI 代勾。
+- git diff --check：通过。
+
+### Gate 状态
+
+- [x] Gate E：前端独立简历上传、替换、processing/ready/failed 状态展示和轮询代码完成并通过 TypeScript 检查。
+- [ ] Gate E：真实浏览器文件选择、Go → Agent → SQLite 上传轮询、失败负例和完整 Gate E 共同验收待下一闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再进行真实运行时联调和浏览器验收；重点验证合法 PDF 成功、伪造 PDF 被拒绝、旧简历替换及旧向量清理。
+
+## 2026-07-21（Stage 13 Day 16：简历运行时联调与失败信息闭环）
+
+### 今日目标
+
+- 完成当前简历 API 的真实本机联调，验证校验、异步处理、状态轮询、替换和向量缓存重建。
+- 让失败状态可通过 GET 返回，便于前端展示脱敏后的处理错误。
+
+### 今日完成
+
+- `resumeDTO` 补充 `failureMessage`，GET 当前简历在 `failed` 时返回处理失败信息；增加 Go handler 单测覆盖失败信息和 UTC 时间格式。
+- 以 `CREATE TABLE IF NOT EXISTS` 执行 `backend/migrations/0009_resume_document.sql`，确认本机 MySQL 的 `resume_document` 字段与冻结 schema 一致。
+- 修复 Agent Python 3.9/3.14 虚拟环境漂移导致的启动问题：`interview_review.py` 增加 postponed annotations，避免 Python 3.9 在 `ResumeStore | None` 处导入失败；为实际 uvicorn 解释器安装 requirements 已固定的 `pypdf==5.9.0`。
+- 启动本机 Go backend 与 Agent service，健康检查均返回 200。
+
+### 真实验收结果
+
+- 登录本机 owner 用户成功；未上传简历时 `GET /api/private/learning/resume` 返回 `data: null`。
+- 伪造 PDF（扩展名 `.pdf` 但文件头不是 `%PDF-`）返回 HTTP 400：`简历文件头不是有效的 PDF 签名`。
+- 非 PDF 扩展名返回 HTTP 400：`简历只支持 PDF 文件`。
+- 超过 20 MB 返回 HTTP 400：`简历文件不能超过 20 MB`。
+- 合法文字型 PDF 返回 HTTP 202 `processing`，轮询后变为 `ready`，`chunkCount=1`。
+- 替换同一 owner 简历返回 `version=2`，轮询后 `ready`；SQLite 只保留该 owner 当前 `resume_chunk` source，owner 目录只保留 `current.pdf`。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `agent-service/.venv/bin/python -m unittest discover -s tests`：99/99 通过。
+- `PYTHONPATH=. .venv/bin/python3.14 -c 'from app.main import app'`：通过；`npm run type-check`、`npm run build`、`npm run harness:check`、`git diff --check` 均通过。
+
+### Gate 状态
+
+- [x] Gate E：Go → Agent → SQLite 合法上传、异步状态轮询、失败负例、替换递增版本和旧向量清理已完成本机实测。
+- [x] Gate E：失败信息可由后端 GET 返回，前端可展示处理失败原因。
+- [ ] Gate E：浏览器真实文件选择和完整面试复盘模型/Markdown 报告、trace/eval 仍未完成。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进浏览器页面验收或完整报告闭环；不要重新引入每次复盘临时上传简历。
+
+### 今日目标
+
+- 完成当前用户简历向量的 owner/source 隔离检索，并把检索结果接入逐题复盘和参考答案的来源 allowlist。
+
+### 今日完成
+
+- 新增 agent-service/app/services/resume_retrieval.py：按 owner_id 过滤，只选择当前 owner 最新 source snapshot，使用 query embedding 与 chunk embedding 的 cosine 相似度排序并返回 top-k；空库、非法向量和向量库异常均 fail-closed。
+- ResumeStore 新增只读 list_current_vectors 边界，analyzer 不直接操作 SQLite；检索返回只包含 chunk 内容和稳定 resume:<source_id>:<chunk_index> key，不暴露文件名、sha256 或真实路径。
+- interview_analyzer 对每道题复用同一个 query embedding，同时检索 Notion 和简历片段；个人证据状态现在由 Notion 或简历命中共同支持，简历片段进入 citation allowlist。参考答案也复用同一简历检索边界。
+- 逐题结构化输出补齐 score、scoreRationale、answerEvidence[]、understanding、strengths[]、weaknesses[]、improvementAdvice[]、missingKeyPoints[]；整场补齐平均分、表达习惯、思维强弱项和历史/新问题字段。当前评分为本地规则占位，使用 0/3/5/7 锚点，后续接真实模型时必须保留契约与 allowlist。
+- 新增检索 owner 隔离、旧 source 不混用、top-k 排序、空库/非法向量、简历证据引用和 0 分空回答测试。
+
+### 验收结果
+
+- agent-service/.venv/bin/python -m unittest discover -s tests：99/99 通过（pytest 不可用，使用项目约定的 unittest）。
+- GOCACHE=/tmp/personal-profile-go-cache go test ./...：通过。
+- npm run harness:check：0 errors，Gate C/E/F 仍按 Harness 事实显示 warning，未由 AI 代勾。
+- git diff --check：通过。
+
+### Gate 状态
+
+- [x] Gate E：简历按 owner/current source 检索、top-k、embedding 维度校验、无数据/异常 fail-closed 已有定向测试。
+- [x] Gate E：逐题评分字段、0 分空回答、简历 citation allowlist 和 analyzer 上下文接入已有 Python 测试。
+- [ ] Gate E：真实 MySQL/Agent 上传轮询、前端独立简历管理入口、完整模型/Markdown 报告、trace/eval 和浏览器文件上传仍待后续闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进前端独立简历管理入口与 Go/Agent 真实运行时联调；之后补齐完整报告持久化字段、trace/eval 和 Gate E 负例验收。
+
+## 2026-07-21（Stage 13 Day 12：简历替换与向量缓存小闭环）
+
+### 今日目标
+
+- 在 PDF 处理层之上完成 owner 隔离的文件替换和 SQLite `memory_vectors` 重建边界。
+
+### 今日完成
+
+- 新增 `agent-service/app/services/resume_store.py`：
+  - 当前文件固定使用 `resume/<owner_id>/current.pdf` storage key，实际文件按 owner 目录隔离保存。
+  - 新文件先写入 owner 目录临时文件并 fsync，再原子替换当前文件。
+  - SQLite 初始化冻结的 `memory_vectors` 表，`source_type` 只允许 `resume_chunk`。
+  - 替换时按 `owner_id + source_type=resume_chunk` 删除旧 chunks，再写入当前简历的 chunk、1536 维 embedding 和元数据。
+  - 解析、embedding 或 SQLite 写入失败时，保持旧文件和旧向量，不向调用方返回简历全文。
+- `agent-service/app/config.py` 与 `.env.example` 增加 `RESUME_STORAGE_ROOT`、`RESUME_VECTOR_DB_PATH` 和 `EMBEDDING_PROVIDER` 配置。
+- 新增 `agent-service/tests/test_resume_store.py`，覆盖 owner 文件隔离、旧 chunk 全量清理、其他 owner 不受影响、非法替换不改变状态和 SQLite 写入失败回滚。
+
+### 验收结果
+
+- `agent-service/.venv/bin/python -m unittest -v tests/test_resume_processor.py tests/test_resume_store.py tests/test_embedding.py`：14/14 通过。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：owner 目录保存、旧文件替换、旧 `resume_chunk` 全量清理、1536 维向量写入和失败回滚已有定向测试。
+- [ ] Gate E：Go `resume_document` 元数据接口、异步 processing/ready/failed 状态和按题检索仍待后续闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再接 Go `resume_document` model/repository/handler/router 和 Agent 内部简历处理接口。
+
+## 2026-07-21（Stage 13：独立简历管理浏览器验收）
+
+### 今日目标
+
+- 在已完成的 Go → Agent → SQLite 简历运行时联调基础上，验证面试复盘新建页的独立简历管理入口和问答材料入口边界。
+
+### 今日完成
+
+- 使用本机 owner 登录态打开面试复盘新建页，确认当前简历卡片展示文件名、就绪状态、版本、大小、分块数量和更新时间。
+- 确认页面没有恢复“每次复盘临时上传简历”；当前简历通过独立卡片维护，问答文档保持单独上传。
+- 确认两个原生文件控件的 accept 边界：简历为 `.pdf,application/pdf`，问答材料为 `.docx,.md,.txt,.pdf`。
+- 点击“替换当前简历”成功触发简历文件选择交互；浏览器 DOM 中保留两个独立的 file input。
+
+### 浏览器限制
+
+- 当前 in-app browser 的文件选择能力不支持向原生 file chooser 注入本地文件，因此本轮未伪造“浏览器上传成功”证据。
+- 合法 PDF、伪造 PDF、非 PDF、超 20 MB、异步 processing → ready、版本递增和旧向量清理已由上一闭环通过真实 Go/Agent/SQLite 联调完成；本轮只补页面入口和控件边界验收。
+
+### 验收结果
+
+- 浏览器页面状态：当前简历 `replaced-resume.pdf`，`已就绪`，`v2`，约 `111 KB`，已生成 `1` 个简历片段。
+- 问答材料入口仍独立存在，未混入简历上传。
+- `npm run harness:check`：0 errors；Gate C/E/F 的整体 warning 按 Harness 规则保留，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：浏览器页面显示独立当前简历卡片，且不存在每次复盘临时简历上传。
+- [x] Gate E：简历替换入口和问答材料入口的文件类型边界已通过 DOM/交互检查。
+- [ ] Gate E：浏览器原生选择器注入本地文件受当前浏览器工具能力限制；完整面试复盘模型/Markdown 报告、trace/eval 仍待后续闭环。
+
+### 下一步
+
+- 等用户确认本闭环产物后，再推进完整面试复盘报告闭环或 trace/eval 负例验收；不修改业务代码以绕过浏览器文件选择器限制。
+
+## 2026-07-21（Stage 13：完整面试复盘报告闭环）
+
+### 今日目标
+
+- 完成“异步分析 → 结构化报告 → Markdown 快照 → Go 持久化 → 当前报告页展示”的面试复盘闭环，保持现有桌面端左报告/右训练行动布局。
+
+### 今日完成
+
+- Agent 输出补齐逐题评分、评分理由、回答证据、理解判断、优缺点、改进建议和遗漏关键点；整场报告补齐平均分、表达习惯、思维优势/短板、历史进步、持续问题和新发现。
+- Agent 将结构化结果稳定格式化为 `reportMarkdown`，包含评分锚点、整场结论和逐题复盘；沿用现有 `report_payload` JSON 持久化，不新增表或接口。
+- Go 保存前校验平均分、逐题分数、总结字段、question/citation/action 证据边界，失败时保持现有失败/重试状态机。
+- 详情页在现有双栏布局中展示整场概览、完整 Markdown 报告、逐题字段和右侧训练行动；使用现有 `react-markdown` + `remark-gfm`，不引入页面结构重构。
+
+### 验收结果
+
+- Agent 隔离存储全量测试：99/99 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run build`：通过；仅有项目既有 ESLint/metadata 警告。
+- `npm run harness:check`：0 errors；Gate C/E/F warning 按规则保留，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：结构化逐题/整场字段、评分锚点和 Markdown 报告生成已有测试与编译验证。
+- [x] Gate E：Go 报告校验、前端报告展示、现有训练行动双栏布局已通过 Go/TypeScript/Next build 验证。
+- [ ] Gate E：使用浏览器已有 completed session 进行一次新的 analyzing → completed 页面实测，以及 trace/eval 固定回归集仍待后续闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进浏览器真实报告轮询验收或独立 trace/eval 负例闭环；不新增录音、双人对答或临时简历上传。
+
+## 2026-07-21（Stage 13：真实 LLM 接入 Day 1：自由文本 Q&A 解析）
+
+### 今日目标
+
+- 参考 TechSpar 的两阶段复盘流程，先完成 DeepSeek 优先的自由文本 Q&A 解析，并保留当前确定性 parser 作为输入解析 fallback。
+
+### 今日完成
+
+- 新增 `docs/superpowers/specs/2026-07-21-interview-review-llm-analysis-design.md`，冻结 DeepSeek 配置复用、两阶段调用、隐私边界、一次修复和失败重试策略。
+- 新增严格的 `InterviewLLMParsePayload` / `InterviewLLMQuestion` 响应模型，拒绝未知字段、空问题、空回答和非法排序。
+- 新增 `agent-service/app/services/interview_llm.py`，复用现有 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`，只把已提取的问答文档文本发送给第一次解析调用。
+- `parse_interview_material` 现在执行 LLM 优先；模型请求失败、超时、非法 JSON 或结构不符合契约时，回退到原确定性 parser。第一次调用不发送简历、Notion 或画像。
+- 第二阶段真实 LLM 分析尚未在本 Day 混入，避免把输入解析和复盘评分放在同一个不可验证闭环中。
+
+### 当前边界
+
+- 当前默认 `DEEPSEEK_API_KEY` 配置仍需通过实际 `.env` 注入；测试使用 fake LLM，不发起网络请求。
+- 第二阶段将继续使用已冻结的结构化报告契约；非法 JSON 或契约不通过时只允许一次修复，之后进入 `failed/analysis` 并支持 retry，不使用确定性评分冒充 LLM 结果。
+# 2026-07-21（Stage 13：面试问题分类字段与用户校正）
+
+## 今日目标
+
+- 为自由文本解析结果增加问题类型，允许用户在分析前校正，并为后续“先检索、后决定是否使用个人证据”冻结传输字段。
+
+## 今日完成
+
+- 更新 API、Schema 和 SDD：新增 `questionType`、`questionTypeSource`，并约定 `retrievalStatus` / `evidenceUsage` 的分析语义。
+- 新增 `0010_interview_review_question_classification.sql`，历史问题默认 `general_technical + model`，不改变已有问答内容。
+- Agent 首次解析 prompt 和 Pydantic schema 支持四种类型：`project_experience`、`internship_experience`、`general_technical`、`mixed`；无明确个人经历语境时默认普通八股。
+- Go parse/draft/DTO/analyze 请求贯通分类字段，并增加服务端枚举校验；前端问答校正卡片增加类型下拉框，用户修改后保存 `questionTypeSource=user`，新增问题默认普通八股。
+- 增加 Agent 分类 schema 测试，覆盖默认值、合法项目题、用户覆盖和非法分类拒绝。
+
+## 验收结果
+
+- `.venv/bin/python -m unittest -v tests/test_interview_question_classification.py tests/test_interview_parser.py`：19/19 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run harness:check`：0 errors；Gate C/E/F warning 按 Harness 规则保留，未由 AI 代勾。
+- `git diff --check`：通过。
+
+## Gate 状态
+
+- [x] Gate E：Agent schema、Go DTO 和前端校正控件的分类字段定向测试/类型检查通过。
+- [ ] Gate E：真实解析、保存后重新加载、四类题目在线分析和普通八股 citation 过滤仍待下一闭环。
+
+## 下一步
+
+- 下一闭环实现分析阶段的“先检索后过滤”：普通八股即使命中简历/Notion，也丢弃个人 evidence 和 citation；项目题、实习题和 mixed 保留经过校验的个人证据。
+
+## 2026-07-21（Stage 13：分析阶段先检索后按题型过滤个人证据）
+
+### 今日目标
+
+- 完成分析阶段的“先检索，再按最终问题分类决定是否使用个人证据”闭环。
+- 普通八股即使检索命中简历或 Notion，也不能把个人片段和个人 citation 送入模型；项目经历、实习经历和混合问题保留 allowlist 约束下的个人证据。
+
+### 今日完成
+
+- Agent 分析上下文和结构化输出贯通 `questionType`、`questionTypeSource`、`retrievalStatus`、`evidenceUsage`。
+- 普通八股命中个人材料后，服务端仍记录真实检索状态为 `hit`，但在进入 LLM 上下文前移除简历/Notion evidence 与 citation，增加 `ai_general`，并标记 `evidenceUsage=discarded`、`personalEvidenceStatus=missing`。
+- 项目经历、实习经历和 mixed 题目保留检索到的个人证据；模型返回的分类、来源、检索状态和证据使用状态必须与服务端上下文一致。
+- Go 保存分析结果时增加分类/状态一致性校验，普通八股禁止 `resume:` / `notion:` citation；前端逐题报告展示题型、证据使用和无证据状态。
+- 修复测试 fixture 的 Notion database scope，避免默认设置读取本机真实 ES 配置导致离线测试误报 unavailable；同时保持生产默认配置仍可使用环境变量切换真实 ES。
+
+### 验收结果
+
+- `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'`：118/118 通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `npm run type-check`：通过。
+- `npm run harness:check`：0 errors；Stage 13 Gate C/E/F warning 按 Harness 规则保留，未由 AI 代勾。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：四类题目分类字段、先检索状态、普通八股个人证据丢弃、项目/实习/mixed 证据保留已有 Agent 定向测试。
+- [x] Gate E：Go 分析结果一致性校验、前端逐题状态展示和 TypeScript/Go 编译验证通过。
+- [ ] Gate E：真实 DeepSeek 在线分析、真实 Notion/Elasticsearch 运行时检索、浏览器完整复盘轮询与 trace/eval 固定回归集仍待后续闭环。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，进入真实 DeepSeek/Notion/Elasticsearch 在线验收，重点验证普通八股命中个人材料时仍不会出现个人 citation；再补真实浏览器复盘结果页和 trace/eval。

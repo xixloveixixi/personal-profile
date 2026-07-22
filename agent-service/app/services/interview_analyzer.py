@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Optional
+from time import perf_counter
+from typing import Optional, Sequence
 from uuid import uuid4
 
 from app.config import get_settings
@@ -25,8 +26,10 @@ from app.models.interview_analysis import (
     InterviewQuestionAnalysisPayload,
     InterviewReportBullet,
     InterviewReportPayload,
+    InterviewRunTraceSummary,
 )
 from app.services.citation_allowlist import CitationAllowlist
+from app.services.embedding import TextEmbeddingProvider, build_embedding_provider
 from app.services.notion_retriever_factory import build_notion_retriever
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
@@ -34,9 +37,17 @@ from app.services.notion_retrieval import (
     NotionRetriever,
     NotionRetrievalResult,
 )
+from app.services.resume_retrieval import ResumeRetriever, ResumeRetrievalResult
+from app.services.interview_review_llm import (
+    INTERVIEW_REVIEW_LLM_VERSION,
+    InterviewReviewLLM,
+    InterviewReviewLLMContext,
+    InterviewReviewQuestionContext,
+    build_interview_review_llm,
+)
 
 
-ANALYSIS_VERSION = "interview-review-v1"
+ANALYSIS_VERSION = INTERVIEW_REVIEW_LLM_VERSION
 REFERENCE_ANSWER_VERSION = "interview-reference-answer-v1"
 _VALIDATION_SIGNALS = (
     "验证", "指标", "监控", "测试", "失败", "补偿", "边界", "重试", "回滚",
@@ -89,6 +100,36 @@ def _default_retriever() -> NotionRetriever:
     return build_notion_retriever(fixture)
 
 
+def _default_embedding_provider() -> TextEmbeddingProvider:
+    return build_embedding_provider(get_settings().embedding_provider)
+
+
+def _default_resume_retriever() -> ResumeRetriever:
+    return ResumeRetriever.from_settings()
+
+
+def _query_embedding(provider: TextEmbeddingProvider, query: str) -> Sequence[float] | None:
+    try:
+        embeddings = provider.embed((query,))
+        if len(embeddings) != 1:
+            return None
+        return embeddings[0]
+    except Exception:
+        return None
+
+
+def _personal_evidence_allowed(question_type: str) -> bool:
+    return question_type in {"project_experience", "internship_experience", "mixed"}
+
+
+def _retrieval_status(notion_result: NotionRetrievalResult, resume_result: ResumeRetrievalResult) -> str:
+    if notion_result.status == "unavailable" or resume_result.status == "unavailable":
+        return "unavailable"
+    if notion_result.status == "hit" or resume_result.status == "hit":
+        return "hit"
+    return "no_match"
+
+
 def _key_points(question: str, answer: str) -> list[str]:
     terms = re.findall(r"[A-Za-z][A-Za-z0-9+#.-]{1,}|[\u4e00-\u9fff]{2,6}", f"{question} {answer}")
     unique: list[str] = []
@@ -104,12 +145,14 @@ def _analyze_question(
     question: str,
     answer: str,
     notion_result: NotionRetrievalResult,
+    resume_result: ResumeRetrievalResult,
     citation_keys: list[str],
 ) -> InterviewQuestionAnalysisPayload:
-    if notion_result.status == "hit":
+    has_personal_evidence = notion_result.status == "hit" or resume_result.status == "hit"
+    if has_personal_evidence:
         status = "supported"
-        summary = "回答包含个人经历依据，可以进一步补充技术取舍和验证结果。"
-        findings = ["已找到与问题相关的私有经历依据", "还可以把个人贡献、边界和验证方式说得更具体"]
+        summary = "回答可以和已有的个人材料建立联系，可以进一步补充技术取舍和验证结果。"
+        findings = ["已找到与问题相关的私有个人依据", "还可以把个人贡献、边界和验证方式说得更具体"]
     elif answer.strip():
         status = "missing"
         summary = "回答已形成初步思路，但当前没有匹配到可引用的个人经历依据。"
@@ -119,7 +162,50 @@ def _analyze_question(
         summary = "当前回答缺少可分析内容和个人证据。"
         findings = ["回答为空或信息不足", "需要先补充实际处理过程"]
 
+    normalized = answer.casefold()
+    validation_present = any(signal.casefold() in normalized for signal in _VALIDATION_SIGNALS)
+    if not answer.strip():
+        score = 0.0
+        score_rationale = "没有可评估的回答内容，按 0 分处理。"
+        understanding = "无法判断理解是否正确。"
+        strengths: list[str] = []
+        weaknesses = ["没有提供回答内容"]
+        advice = ["先补充问题理解、方案、边界和验证方式"]
+        missing = ["问题核心方向", "方案细节", "验证方式和失败边界"]
+    elif validation_present and len(answer.strip()) >= 80:
+        score = 7.0
+        score_rationale = "回答覆盖了方案方向，并提到验证或失败边界；距离深入透彻还需要更多取舍和结果证据。"
+        understanding = "从回答看，已正确理解问题的主要方向。"
+        strengths = ["能够说明方案方向", "提到了验证或失败边界"]
+        weaknesses = ["个人贡献和量化结果仍不够具体"]
+        advice = ["补充关键取舍、个人负责范围和可验证结果"]
+        missing = ["量化结果或验证数据"]
+    elif len(answer.strip()) >= 30:
+        score = 5.0
+        score_rationale = "回答覆盖了大方向，但展开较浅，缺少足够的边界、取舍或结果证据。"
+        understanding = "基本理解问题方向，但理解深度仍需补充。"
+        strengths = ["抓住了问题的基本方向"]
+        weaknesses = ["技术细节和边界展开不足"]
+        advice = ["按背景、方案、取舍、验证和结果补充完整回答"]
+        missing = ["验证方式和失败边界", "个人贡献与结果"]
+    else:
+        score = 3.0
+        score_rationale = "回答只有零散印象或结论，尚不足以证明对问题的完整理解。"
+        understanding = "理解信息不足，暂不能确认关键概念是否掌握。"
+        strengths = ["提到了一部分相关方向"]
+        weaknesses = ["回答过短，缺少推理和证据"]
+        advice = ["先解释核心概念，再补充方案、边界和验证"]
+        missing = ["问题核心原理", "方案推理", "验证方式"]
+
     return InterviewQuestionAnalysisPayload(
+        score=score,
+        scoreRationale=score_rationale,
+        answerEvidence=[answer.strip()] if answer.strip() else [],
+        understanding=understanding,
+        strengths=strengths,
+        weaknesses=weaknesses,
+        improvementAdvice=advice,
+        missingKeyPoints=missing,
         summary=summary,
         findings=findings,
         improvementFramework=["先说明问题背景和约束", "再说明方案取舍与个人贡献", "最后补充验证结果和失败边界"],
@@ -183,13 +269,235 @@ def _build_training_suggestion(finding: InterviewFinding) -> InterviewAnalysisSu
     )
 
 
+def _format_report_markdown(
+    report: InterviewReportPayload,
+    questions: list[InterviewAnalyzeQuestionResult],
+    question_texts: dict[int, str],
+) -> str:
+    """Render the structured report into a stable, user-readable Markdown snapshot."""
+
+    lines = [
+        "# 面试复盘报告", "",
+        f"## 总体评分：{report.average_score:g}/10", "",
+        "> 评分锚点：0=完全跑偏；3=有印象但理解有误；5=大方向对但浅；7=理解正确且有自己思考；10=深入透彻。", "",
+        "## 整体评价", report.overall_summary, "",
+        "## 表达与思维", "",
+        "### 表达习惯", *[f"- {item}" for item in report.expression_habits], "",
+        "### 思维优势", *[f"- {item}" for item in report.thinking_strengths], "",
+        "### 思维短板", *[f"- {item}" for item in report.thinking_weaknesses], "",
+        "### 历史进步", *[f"- {item}" for item in report.historical_progress], "",
+        "### 持续存在的问题", *[f"- {item}" for item in report.persistent_problems], "",
+        "### 新发现的问题", *[f"- {item}" for item in report.new_findings], "",
+        "## 逐题复盘", "",
+    ]
+    for index, item in enumerate(questions, start=1):
+        analysis = item.analysis
+        answer_evidence = [f"- {value}" for value in analysis.answer_evidence] or ["- 未提供回答证据"]
+        strengths = [f"- {value}" for value in analysis.strengths] or ["- 暂无"]
+        weaknesses = [f"- {value}" for value in analysis.weaknesses] or ["- 暂无"]
+        improvement_advice = [f"- {value}" for value in analysis.improvement_advice] or ["- 暂无"]
+        missing_key_points = [f"- {value}" for value in analysis.missing_key_points] or ["- 暂无"]
+        lines.extend([
+            f"### {index}. {question_texts.get(item.question_id, f'问题 {item.question_id}')}", "",
+            f"**题目 ID：** {item.question_id}", "",
+            f"**评分：{analysis.score:g}/10**", "",
+            f"**评分理由：** {analysis.score_rationale}", "",
+            f"**理解判断：** {analysis.understanding}", "",
+            "**回答证据：**", *answer_evidence, "",
+            "**优点：**", *strengths, "",
+            "**缺点：**", *weaknesses, "",
+            "**具体改进建议：**", *improvement_advice, "",
+            "**遗漏关键点：**", *missing_key_points, "",
+        ])
+    return "\n".join(lines).strip() + "\n"
+
+
 def analyze_interview_review(
     request: InterviewAnalyzeRequest,
     *,
     retriever: Optional[NotionRetriever] = None,
+    embedding_provider: Optional[TextEmbeddingProvider] = None,
+    resume_retriever: Optional[ResumeRetriever] = None,
+    review_llm: Optional[InterviewReviewLLM] = None,
+) -> InterviewAnalyzeResponse:
+    """Retrieve server-owned evidence, then delegate scoring and wording to DeepSeek."""
+
+    started_at = perf_counter()
+    settings = get_settings()
+    retriever = retriever or _default_retriever()
+    embedding_provider = embedding_provider or _default_embedding_provider()
+    resume_retriever = resume_retriever or _default_resume_retriever()
+    review_llm = review_llm or build_interview_review_llm()
+    now = datetime.now(timezone.utc).isoformat()
+    all_citations: dict[str, InterviewAnalysisCitation] = {}
+    contexts: list[InterviewReviewQuestionContext] = []
+    notion_unavailable = False
+    private_knowledge_available = True
+
+    for item in request.questions:
+        query = f"{item.question} {item.answer} {request.position} {request.jd_summary or ''}"
+        query_embedding = _query_embedding(embedding_provider, query)
+        notion_result = retriever.search(
+            owner_id=request.owner_id,
+            notion_database_id=settings.notion_interview_knowledge_database_id,
+            query=query,
+            top_k=3,
+            query_embedding=query_embedding,
+        )
+        resume_result = resume_retriever.search(
+            owner_id=request.owner_id,
+            query=query,
+            top_k=3,
+            query_embedding=query_embedding,
+        )
+        notion_unavailable = notion_unavailable or notion_result.status == "unavailable"
+        private_knowledge_available = (
+            private_knowledge_available
+            and notion_result.status != "unavailable"
+            and resume_result.status != "unavailable"
+        )
+
+        retrieval_status = _retrieval_status(notion_result, resume_result)
+        use_personal_evidence = _personal_evidence_allowed(item.question_type)
+
+        answer_key = f"answer:question:{item.question_id}"
+        resume_keys = tuple(chunk.source_key for chunk in resume_result.chunks) if use_personal_evidence else ()
+        resume_titles = {
+            chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
+            for chunk in resume_result.chunks
+        }
+        allowlist = CitationAllowlist.from_context(
+            answer_source_keys=(answer_key,),
+            resume_source_keys=resume_keys,
+            resume_source_titles=resume_titles,
+            notion_hits=notion_result.hits if use_personal_evidence else (),
+        )
+        source_keys = [answer_key, *resume_keys]
+        source_keys.extend(hit.source_key for hit in (notion_result.hits if use_personal_evidence else ()))
+        if not use_personal_evidence or retrieval_status != "hit":
+            source_keys.append("ai_general")
+        validated = allowlist.validate(_unique_strings(source_keys))
+        if validated.rejected:
+            raise ValueError("analysis contains a citation outside the allowlist")
+        accepted_keys = _unique_strings([source.source_key for source in validated.accepted])
+        for source in validated.accepted:
+            all_citations[source.source_key] = InterviewAnalysisCitation.model_validate(source.to_dict())
+
+        evidence: list[dict[str, object]] = []
+        for chunk in (resume_result.chunks if use_personal_evidence else ()):
+            evidence.append({
+                "sourceKey": chunk.source_key,
+                "sourceType": "resume",
+                "sourceTitle": f"简历片段 {chunk.chunk_index + 1}",
+                "content": chunk.content,
+            })
+        for hit in (notion_result.hits if use_personal_evidence else ()):
+            evidence.append({
+                "sourceKey": hit.source_key,
+                "sourceType": "notion",
+                "sourceTitle": hit.title,
+                "content": hit.content,
+            })
+        personal_status = "supported" if use_personal_evidence and retrieval_status == "hit" else "missing"
+        evidence_usage = "used" if use_personal_evidence and retrieval_status == "hit" else ("discarded" if not use_personal_evidence else "not_applicable")
+        contexts.append(
+            InterviewReviewQuestionContext(
+                question_id=item.question_id,
+                question=item.question,
+                answer=item.answer,
+                citation_keys=tuple(accepted_keys),
+                evidence=tuple(evidence),
+                personal_evidence_status=personal_status,
+                question_type=item.question_type,
+                question_type_source=item.question_type_source,
+                retrieval_status=retrieval_status,
+                evidence_usage=evidence_usage,
+            )
+        )
+
+    llm_context = InterviewReviewLLMContext(
+        title=request.title,
+        company=request.company,
+        position=request.position,
+        interview_round=request.interview_round,
+        interview_date=request.interview_date,
+        jd_summary=request.jd_summary,
+        resume_summary=(request.resume_summary.model_dump(by_alias=True) if request.resume_summary else None),
+        questions=tuple(contexts),
+    )
+    try:
+        generated = review_llm.analyze(llm_context)
+    except ValueError:
+        # The API layer converts this into a failed/analysis session. Do not
+        # silently replace a real model failure with deterministic scores.
+        raise
+    question_results = [
+        InterviewAnalyzeQuestionResult(
+            questionId=result.question_id,
+            analysis=result.analysis,
+        )
+        for result in generated.questions
+    ]
+    average_score = round(
+        sum(result.analysis.score for result in question_results) / len(question_results),
+        1,
+    ) if question_results else 0.0
+    report = generated.report.model_copy(
+        update={
+            "average_score": average_score,
+            "report_markdown": "",
+            "action_suggestion_ids": [],
+        }
+    )
+    report.report_markdown = _format_report_markdown(
+        report,
+        question_results,
+        {item.question_id: item.question for item in request.questions},
+    )
+    knowledge_status = "unavailable" if not private_knowledge_available else "fresh"
+    status_counts = {"hit": 0, "no_match": 0, "unavailable": 0}
+    for context in contexts:
+        status_counts[context.retrieval_status] = status_counts.get(context.retrieval_status, 0) + 1
+    llm_calls = getattr(review_llm, "call_count", 1)
+    tokens_used = getattr(review_llm, "tokens_used", None)
+    trace = InterviewRunTraceSummary(
+        questionCount=len(contexts),
+        hitCount=status_counts["hit"],
+        noMatchCount=status_counts["no_match"],
+        unavailableCount=status_counts["unavailable"],
+        citationCount=len(all_citations),
+        phase="analysis",
+        llmCalls=llm_calls if isinstance(llm_calls, int) else 1,
+        tokensUsed=tokens_used if isinstance(tokens_used, int) else None,
+        durationMs=int((perf_counter() - started_at) * 1000),
+        promptVersion=INTERVIEW_REVIEW_LLM_VERSION,
+    )
+    # Pydantic's alias-aware model_copy uses field names for updates.
+    report = InterviewReportPayload.model_validate(report.model_dump(by_alias=True))
+    return InterviewAnalyzeResponse(
+        runId=request.run_id or f"interview-review-{request.review_id}-{uuid4().hex}",
+        knowledgeStatus=knowledge_status,
+        knowledgeSnapshotAt=now,
+        analysisVersion=INTERVIEW_REVIEW_LLM_VERSION,
+        report=report,
+        questions=question_results,
+        citations=list(all_citations.values()),
+        suggestions=generated.suggestions,
+        trace=trace,
+    )
+
+
+def _analyze_interview_review_deterministic_legacy(
+    request: InterviewAnalyzeRequest,
+    *,
+    retriever: Optional[NotionRetriever] = None,
+    embedding_provider: Optional[TextEmbeddingProvider] = None,
+    resume_retriever: Optional[ResumeRetriever] = None,
 ) -> InterviewAnalyzeResponse:
     settings = get_settings()
     retriever = retriever or _default_retriever()
+    embedding_provider = embedding_provider or _default_embedding_provider()
+    resume_retriever = resume_retriever or _default_resume_retriever()
     now = datetime.now(timezone.utc).isoformat()
     all_citations: dict[str, InterviewAnalysisCitation] = {}
     question_results: list[InterviewAnalyzeQuestionResult] = []
@@ -198,27 +506,41 @@ def analyze_interview_review(
     risks: list[InterviewReportBullet] = []
     finding_question_ids: list[int] = []
     finding_citation_keys: list[str] = []
+    scores: list[float] = []
 
     for item in request.questions:
+        query = f"{item.question} {item.answer} {request.position} {request.jd_summary or ''}"
+        query_embedding = _query_embedding(embedding_provider, query)
         result = retriever.search(
             owner_id=request.owner_id,
             notion_database_id=settings.notion_interview_knowledge_database_id,
-            query=f"{item.question} {item.answer} {request.position} {request.jd_summary or ''}",
+            query=query,
             top_k=3,
+            query_embedding=query_embedding,
+        )
+        resume_result = resume_retriever.search(
+            owner_id=request.owner_id,
+            query=query,
+            top_k=3,
+            query_embedding=query_embedding,
         )
         notion_unavailable = notion_unavailable or result.status == "unavailable"
         answer_key = f"answer:question:{item.question_id}"
-        resume_keys = ("resume:summary",) if request.resume_summary is not None else ()
+        resume_keys = tuple(chunk.source_key for chunk in resume_result.chunks)
+        resume_titles = {
+            chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
+            for chunk in resume_result.chunks
+        }
         allowlist = CitationAllowlist.from_context(
             answer_source_keys=(answer_key,),
             resume_source_keys=resume_keys,
+            resume_source_titles=resume_titles,
             notion_hits=result.hits,
         )
         citation_keys = [answer_key]
-        if request.resume_summary is not None:
-            citation_keys.append("resume:summary")
+        citation_keys.extend(resume_keys)
         citation_keys.extend(hit.source_key for hit in result.hits)
-        if result.status != "hit":
+        if result.status != "hit" and resume_result.status != "hit":
             citation_keys.append("ai_general")
         validated = allowlist.validate(_unique_strings(citation_keys))
         if validated.rejected:
@@ -227,8 +549,9 @@ def analyze_interview_review(
         for source in validated.accepted:
             all_citations[source.source_key] = InterviewAnalysisCitation.model_validate(source.to_dict())
 
-        analysis = _analyze_question(item.question, item.answer, result, accepted_keys)
+        analysis = _analyze_question(item.question, item.answer, result, resume_result, accepted_keys)
         question_results.append(InterviewAnalyzeQuestionResult(questionId=item.question_id, analysis=analysis))
+        scores.append(analysis.score)
 
         if _lacks_validation_signal(item.answer):
             if item.question_id not in finding_question_ids:
@@ -237,12 +560,16 @@ def analyze_interview_review(
                 if key not in finding_citation_keys:
                     finding_citation_keys.append(key)
 
-        if result.status == "hit":
+        personal_keys = [
+            key for key in accepted_keys
+            if key.startswith("resume:") or key.startswith("notion:")
+        ]
+        if personal_keys:
             strengths.append(
                 InterviewReportBullet(
                     title="有个人经历依据",
                     description="回答可以连接到已有项目或实习材料。",
-                    citationKeys=[hit.source_key for hit in result.hits],
+                    citationKeys=personal_keys,
                 )
             )
         else:
@@ -262,18 +589,32 @@ def analyze_interview_review(
         suggestions.append(_build_training_suggestion(finding))
 
     knowledge_status = "unavailable" if notion_unavailable else "fresh"
+    average_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+    report = InterviewReportPayload(
+        averageScore=average_score,
+        overallSummary="本次复盘已完成逐题结构化分析；建议继续补充个人贡献、技术取舍和验证结果。",
+        expressionHabits=["回答倾向先给出方案方向，部分题目缺少验证结果展开。"],
+        thinkingStrengths=["能够围绕问题给出初步解决方向。"] if scores else ["当前没有足够题目形成思维优势判断。"],
+        thinkingWeaknesses=["需要更稳定地说明边界、取舍和验证方式。"] if finding_question_ids else ["本次题目较少，暂未形成稳定的思维短板判断。"],
+        historicalProgress=["当前版本已建立本次复盘基线，后续可与历史复盘比较。"],
+        persistentProblems=["验证与失败边界说明不足。"] if finding_question_ids else ["暂无可确认的持续问题。"],
+        newFindings=["本次回答中出现验证与失败边界展开不足。"] if finding_question_ids else ["暂无新的待确认问题。"],
+        findings=findings,
+        strengths=strengths,
+        risks=risks,
+        actionSuggestionIds=[],
+    )
+    report.report_markdown = _format_report_markdown(
+        report,
+        question_results,
+        {item.question_id: item.question for item in request.questions},
+    )
     return InterviewAnalyzeResponse(
         runId=f"interview-review-{request.review_id}-{uuid4().hex}",
         knowledgeStatus=knowledge_status,
         knowledgeSnapshotAt=now,
         analysisVersion=ANALYSIS_VERSION,
-        report=InterviewReportPayload(
-            overallSummary="本次复盘已完成逐题结构化分析；建议继续补充个人贡献、技术取舍和验证结果。",
-            findings=findings,
-            strengths=strengths,
-            risks=risks,
-            actionSuggestionIds=[],
-        ),
+        report=report,
         questions=question_results,
         citations=list(all_citations.values()),
         suggestions=suggestions,
@@ -283,7 +624,7 @@ def analyze_interview_review(
 def _reference_answer_text(request: InterviewReferenceAnswerRequest, *, has_notion_evidence: bool) -> str:
     evidence_note = (
         "如需补充个人项目或实习细节，只能引用已确认的本次材料或私有经历依据。"
-        if has_notion_evidence or request.resume_summary is not None
+        if has_notion_evidence
         else "当前没有足够的个人经历依据，个人项目、职责和结果应明确标记为待补充。"
     )
     return (
@@ -300,37 +641,70 @@ def generate_reference_answer(
     request: InterviewReferenceAnswerRequest,
     *,
     retriever: Optional[NotionRetriever] = None,
+    embedding_provider: Optional[TextEmbeddingProvider] = None,
+    resume_retriever: Optional[ResumeRetriever] = None,
 ) -> InterviewReferenceAnswerResponse:
+    started_at = perf_counter()
     settings = get_settings()
     retriever = retriever or _default_retriever()
+    embedding_provider = embedding_provider or _default_embedding_provider()
+    resume_retriever = resume_retriever or _default_resume_retriever()
+    query = f"{request.question} {request.answer} {request.position} {request.jd_summary or ''}"
+    query_embedding = _query_embedding(embedding_provider, query)
     retrieval = retriever.search(
         owner_id=request.owner_id,
         notion_database_id=settings.notion_interview_knowledge_database_id,
-        query=f"{request.question} {request.answer} {request.position} {request.jd_summary or ''}",
+        query=query,
         top_k=3,
+        query_embedding=query_embedding,
+    )
+    resume_retrieval = resume_retriever.search(
+        owner_id=request.owner_id,
+        query=query,
+        top_k=3,
+        query_embedding=query_embedding,
     )
     answer_key = f"answer:question:{request.question_id}"
-    resume_keys = ("resume:summary",) if request.resume_summary is not None else ()
+    resume_keys = tuple(chunk.source_key for chunk in resume_retrieval.chunks)
+    resume_titles = {
+        chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
+        for chunk in resume_retrieval.chunks
+    }
     allowlist = CitationAllowlist.from_context(
         answer_source_keys=(answer_key,),
         resume_source_keys=resume_keys,
+        resume_source_titles=resume_titles,
         notion_hits=retrieval.hits,
-        include_ai_general=retrieval.status != "hit",
+        include_ai_general=retrieval.status != "hit" and resume_retrieval.status != "hit",
     )
     source_keys = [answer_key]
-    if request.resume_summary is not None:
-        source_keys.append("resume:summary")
+    source_keys.extend(resume_keys)
     source_keys.extend(hit.source_key for hit in retrieval.hits)
-    if retrieval.status != "hit":
+    if retrieval.status != "hit" and resume_retrieval.status != "hit":
         source_keys.append("ai_general")
     validated = allowlist.validate(source_keys)
     if validated.rejected:
         raise ValueError("reference answer contains an invalid citation key")
 
+    trace = InterviewRunTraceSummary(
+        questionCount=1,
+        hitCount=1 if retrieval.status == "hit" or resume_retrieval.status == "hit" else 0,
+        noMatchCount=1 if retrieval.status == "no_match" and resume_retrieval.status == "no_match" else 0,
+        unavailableCount=1 if retrieval.status == "unavailable" or resume_retrieval.status == "unavailable" else 0,
+        citationCount=len(validated.accepted),
+        phase="reference_answer",
+        llmCalls=0,
+        durationMs=int((perf_counter() - started_at) * 1000),
+        promptVersion=REFERENCE_ANSWER_VERSION,
+    )
     return InterviewReferenceAnswerResponse(
-        runId=f"{REFERENCE_ANSWER_VERSION}-{request.review_id}-{request.question_id}-{uuid4().hex}",
+        runId=request.run_id or f"{REFERENCE_ANSWER_VERSION}-{request.review_id}-{request.question_id}-{uuid4().hex}",
         questionId=request.question_id,
-        referenceAnswer=_reference_answer_text(request, has_notion_evidence=bool(retrieval.hits)),
+        referenceAnswer=_reference_answer_text(
+            request,
+            has_notion_evidence=bool(retrieval.hits) or resume_retrieval.status == "hit",
+        ),
         generatedAt=datetime.now(timezone.utc).isoformat(),
         citations=[InterviewAnalysisCitation.model_validate(source.to_dict()) for source in validated.accepted],
+        trace=trace,
     )

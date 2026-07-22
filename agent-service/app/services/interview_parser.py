@@ -267,7 +267,7 @@ def _parse_questions(text: str) -> list[dict[str, Any]]:
     raise InterviewParserError("未识别到至少一组完整的问题和回答")
 
 
-def parse_interview_material(
+def parse_interview_material_deterministic(
     data: bytes,
     filename: str,
     content_type: Optional[str] = None,
@@ -277,6 +277,24 @@ def parse_interview_material(
     text = extract_material_text(data, filename, content_type)
     questions = _parse_questions(text)
     return {"questions": questions, "jdSummary": None, "resumeSummary": None}
+
+
+def parse_interview_material(
+    data: bytes,
+    filename: str,
+    content_type: Optional[str] = None,
+    *,
+    llm_parser: Any | None = None,
+) -> dict[str, Any]:
+    """Parse material with an LLM-first strategy and deterministic fallback."""
+
+    text = extract_material_text(data, filename, content_type)
+    from app.services.interview_llm import try_llm_parse
+
+    questions = try_llm_parse(text, llm_parser)
+    if questions:
+        return {"questions": questions, "jdSummary": None, "resumeSummary": None}
+    return parse_interview_material_deterministic(data, filename, content_type)
 
 
 def extract_material_text(
