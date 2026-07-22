@@ -961,3 +961,221 @@
 | 2026-07-21 | 冻结 `interview_review_run` 运行追踪表；只存脱敏检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料或 prompt | 补齐 Stage 13 trace Gate E |
 | 2026-07-20 | 重冻 `resume_document`、SQLite `memory_vectors.resume_chunk`、简历替换清理和逐题/整场 0-10 评分字段 | 简历独立长期维护，按题检索上下文，旧契约不得继续实现 |
 | 2026-07-21 | 增加面试问题分类与可编辑来源字段；分析结果记录检索状态和个人证据使用状态 | 支持首次模型分类、用户校正，以及普通八股命中个人资料时仍禁止生成个人 citation |
+
+## 跨复盘长期记忆 Phase 1 schema 草案，待用户确认
+
+> 本区块只冻结面试复盘跨记忆链路的 schema 草案，不创建 migration、model、repository、handler 或索引资源。既有 Stage 13 表和语义不变；memory_event、当前投影、correction event 与 transactional_outbox 是新闭环的事件溯源边界。
+
+### 1. 总体不变量
+
+- 第一版事实来源只有 interview_review 分析；长期记忆不复用 agent_memory、knowledge_node、knowledge_edge 或 knowledge_suggestion 承载事件溯源。
+- memory_event 和 memory_correction_event 是不可变事件；不得 UPDATE 业务内容、owner、owner_sequence、输入哈希、操作类型或证据。纠错、删除、重分析替代和恢复都追加事件。
+- memory_topic_mastery_current 与 memory_finding_current 是可删除重建的查询投影，不是真源。正常写入可以增量更新；发生删除、替代、MERGE、RESTORE 或重放校验时按 owner_sequence 全量重放。
+- 事件、投影和 transactional_outbox 必须在同一 MySQL 事务中提交。事务回滚不能留下半个事件、半份投影或孤立 outbox。
+- 所有表都带 owner_id，所有唯一键、索引和查询都必须包含 owner 语义；服务端从 JWT 注入 owner，不能信任客户端字段。
+- 所有时间使用 DATETIME(3) UTC；JSON 字段只存结构化、脱敏且有上限的内容，不存问答全文、完整简历、Notion 正文、prompt、密钥或完整模型响应。
+
+### 2. memory_event
+
+用途：保存一次通过后端校验的面试复盘记忆增量，包括合法候选、NOOP 和删除/重分析替代产生的失效语义。它是画像重放、审计和 ES 重建的唯一事实事件源。
+
+~~~sql
+CREATE TABLE memory_event (
+  id                       BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  owner_id                 BIGINT UNSIGNED NOT NULL,
+  owner_sequence           BIGINT UNSIGNED NOT NULL,
+  review_id                BIGINT UNSIGNED NOT NULL,
+  run_id                   VARCHAR(96)     NOT NULL,
+  event_type               VARCHAR(32)     NOT NULL,
+  event_status              VARCHAR(32)     NOT NULL DEFAULT 'effective',
+  memory_schema_version    VARCHAR(32)     NOT NULL,
+  normalized_input_hash    CHAR(64)        NOT NULL,
+  idempotency_key          VARCHAR(256)    NOT NULL,
+  candidate_count          SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  accepted_candidate_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  rejected_candidate_count SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  payload                  JSON            NOT NULL,
+  validation_summary       JSON            NULL,
+  created_at               DATETIME(3)     NOT NULL,
+  UNIQUE KEY uk_memory_owner_sequence (owner_id, owner_sequence),
+  UNIQUE KEY uk_memory_owner_idempotency (owner_id, idempotency_key),
+  KEY idx_memory_owner_review_sequence (owner_id, review_id, owner_sequence),
+  KEY idx_memory_owner_hash (owner_id, normalized_input_hash),
+  KEY idx_memory_owner_status_sequence (owner_id, event_status, owner_sequence),
+  KEY idx_memory_owner_created (owner_id, created_at, id),
+  CONSTRAINT chk_memory_event_type CHECK (event_type IN ('REVIEW_APPLY','REVIEW_REPLACE','REVIEW_DELETE')),
+  CONSTRAINT chk_memory_event_status CHECK (event_status IN ('effective','superseded','invalidated')),
+  CONSTRAINT chk_memory_event_hash CHECK (normalized_input_hash REGEXP '^[0-9a-f]{64}$')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='跨复盘长期记忆不可变事件';
+~~~
+
+- event_status 是重放查询得到的派生状态；如果数据库实现需要保存状态缓存，也只能由重放器按事件生成，不能被业务 handler 任意编辑。事件的原始内容仍不可变。
+- event_type=REVIEW_APPLY 用于首次或普通新的分析；REVIEW_REPLACE 携带被替代事件 ID 列表，旧事件不删除但不再参与当前投影；REVIEW_DELETE 携带该 review 的有效事件 ID 列表，使其来源事实失效。列表存于 payload，事件本身仍可审计。
+- payload 顶层包含 normalizedCandidates、sourceReviewId、sourceQuestionIds、inputSnapshot（仅版本/哈希/计数）和 supersedesEventIds；normalizedCandidates 最多 32 个，字符串/证据长度遵守 API 契约。
+- validation_summary 只保存 accepted/rejected 数量、候选 ID、机器错误类型和最多 512 字符的脱敏原因；不保存原始模型响应。
+- NOOP 必须作为合法 candidate 进入 payload，以便证明一次分析已被处理；retry 不新增相同幂等键的事件。
+- review_id、run_id 必须指向当前 owner 的现有复盘/运行记录；删除复盘时保持既有 Stage 13 软删除和 pending action 过期语义，并在同一事务追加 REVIEW_DELETE。
+
+### 3. memory_topic_mastery_current
+
+用途：按 owner 和规范化主题保存最新掌握度投影，供画像查询和下一次复盘上下文读取；它由 memory_event/correction event 重放产生。
+
+~~~sql
+CREATE TABLE memory_topic_mastery_current (
+  id              BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  owner_id        BIGINT UNSIGNED NOT NULL,
+  topic_key       VARCHAR(128)    NOT NULL,
+  topic_label     VARCHAR(128)    NOT NULL,
+  mastery_score   DECIMAL(5,2)    NOT NULL DEFAULT 0.00,
+  confidence      DECIMAL(4,3)    NOT NULL DEFAULT 0.000,
+  trend           VARCHAR(16)     NOT NULL DEFAULT 'unknown',
+  status          VARCHAR(16)     NOT NULL DEFAULT 'active',
+  times_seen      INT UNSIGNED    NOT NULL DEFAULT 0,
+  evidence_count  INT UNSIGNED    NOT NULL DEFAULT 0,
+  first_seen_at   DATETIME(3)     NULL,
+  last_seen_at    DATETIME(3)     NULL,
+  last_event_id   BIGINT UNSIGNED NULL,
+  updated_at      DATETIME(3)     NOT NULL,
+  UNIQUE KEY uk_topic_owner_topic (owner_id, topic_key),
+  KEY idx_topic_owner_status_trend (owner_id, status, trend, updated_at),
+  KEY idx_topic_owner_last_seen (owner_id, last_seen_at, id),
+  KEY idx_topic_last_event (owner_id, last_event_id),
+  CONSTRAINT chk_topic_mastery_score CHECK (mastery_score >= 0.00 AND mastery_score <= 100.00),
+  CONSTRAINT chk_topic_confidence CHECK (confidence >= 0.000 AND confidence <= 1.000),
+  CONSTRAINT chk_topic_trend CHECK (trend IN ('improving','stable','declining','unknown')),
+  CONSTRAINT chk_topic_status CHECK (status IN ('active','archived','invalid'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='跨复盘主题掌握度当前投影';
+~~~
+
+- mastery_score 永远限制在 0-100；单个 candidate 的 masteryDelta 由后端限制为 -5.00..10.00 后再应用，不能由模型直接覆盖。
+- 同一复盘的多道题支持同一 topic 时，times_seen 每个 memory event 最多增加 1，evidence_count 可按合法证据条数增加。
+- trend 由最近有效事件序列确定，不能由客户端写入；缺少足够历史时为 unknown。
+
+### 4. memory_finding_current
+
+用途：保存薄弱点、强项、表达/沟通模式和思维模式的当前 canonical 投影，支持 active/improved/regressed/archived/invalid/merged 查询、来源计数和下一次复盘过滤。
+
+~~~sql
+CREATE TABLE memory_finding_current (
+  id                        BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  owner_id                  BIGINT UNSIGNED NOT NULL,
+  canonical_fingerprint    VARCHAR(128)    NOT NULL,
+  subject_type              VARCHAR(32)     NOT NULL,
+  title                     VARCHAR(160)    NOT NULL,
+  observation               VARCHAR(1000)   NOT NULL,
+  aliases                   JSON            NULL,
+  severity                  VARCHAR(16)     NOT NULL DEFAULT 'none',
+  status                    VARCHAR(16)     NOT NULL DEFAULT 'active',
+  confidence                DECIMAL(4,3)    NOT NULL DEFAULT 0.000,
+  times_seen                INT UNSIGNED    NOT NULL DEFAULT 0,
+  evidence_count            INT UNSIGNED    NOT NULL DEFAULT 0,
+  first_seen_at             DATETIME(3)     NULL,
+  last_seen_at              DATETIME(3)     NULL,
+  last_event_id             BIGINT UNSIGNED NULL,
+  merged_into_fingerprint   VARCHAR(128)    NULL,
+  evidence_summary          JSON            NULL,
+  updated_at                DATETIME(3)     NOT NULL,
+  UNIQUE KEY uk_finding_owner_fingerprint (owner_id, canonical_fingerprint),
+  KEY idx_finding_owner_status_type (owner_id, status, subject_type, updated_at),
+  KEY idx_finding_owner_last_seen (owner_id, last_seen_at, id),
+  KEY idx_finding_owner_merged_into (owner_id, merged_into_fingerprint),
+  KEY idx_finding_owner_last_event (owner_id, last_event_id),
+  CONSTRAINT chk_finding_type CHECK (subject_type IN ('finding','strength','behavior_signal','communication_pattern','thinking_pattern')),
+  CONSTRAINT chk_finding_severity CHECK (severity IN ('none','low','medium','high')),
+  CONSTRAINT chk_finding_status CHECK (status IN ('active','improved','regressed','archived','invalid','merged')),
+  CONSTRAINT chk_finding_confidence CHECK (confidence >= 0.000 AND confidence <= 1.000)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='跨复盘事实当前投影';
+~~~
+
+- canonical_fingerprint 是 owner 内稳定业务键，不得使用随机值；无法可靠匹配时创建新 finding，不强行合并。
+- aliases 最多 8 项，每项最多 128 字符；evidence_summary 只保存最多 8 条 question/citation/quote 摘要，单条 quote 最多 500 字符。
+- MERGE 不删除源 finding：源行变为 merged，写入 merged_into_fingerprint；目标 finding 的计数、证据和生命周期由完整重放得到。MARK_INVALID 和 ARCHIVE 也保留源行和历史证据。
+- status 是当前投影状态，不能被普通 CRUD 修改；唯一合法变化来自 memory event 或 correction event 重放。
+
+### 5. memory_correction_event
+
+用途：保存 owner 对长期记忆的人工修正。它是不可变事件，不直接覆盖画像值，重放时与 memory_event 按 owner_sequence 一起应用。
+
+~~~sql
+CREATE TABLE memory_correction_event (
+  id                         BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  owner_id                   BIGINT UNSIGNED NOT NULL,
+  owner_sequence             BIGINT UNSIGNED NOT NULL,
+  correction_type            VARCHAR(16)     NOT NULL,
+  target_type                VARCHAR(32)     NOT NULL,
+  target_key                 VARCHAR(128)    NOT NULL,
+  target_event_id            BIGINT UNSIGNED NULL,
+  merge_target_fingerprint   VARCHAR(128)    NULL,
+  reversal_of_correction_id  BIGINT UNSIGNED NULL,
+  reason                     VARCHAR(500)    NOT NULL,
+  payload                    JSON            NOT NULL,
+  idempotency_key            VARCHAR(128)    NOT NULL,
+  created_at                 DATETIME(3)     NOT NULL,
+  UNIQUE KEY uk_correction_owner_sequence (owner_id, owner_sequence),
+  UNIQUE KEY uk_correction_owner_idempotency (owner_id, idempotency_key),
+  KEY idx_correction_owner_target (owner_id, target_type, target_key, created_at),
+  KEY idx_correction_owner_type_sequence (owner_id, correction_type, owner_sequence),
+  KEY idx_correction_owner_review_event (owner_id, target_event_id),
+  CONSTRAINT chk_correction_type CHECK (correction_type IN ('MARK_INVALID','ARCHIVE','MERGE','RESTORE')),
+  CONSTRAINT chk_correction_target CHECK (target_type IN ('finding','topic_mastery','memory_event')),
+  CONSTRAINT chk_correction_reason CHECK (CHAR_LENGTH(reason) BETWEEN 1 AND 500)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='跨复盘人工修正不可变事件';
+~~~
+
+- MARK_INVALID 使目标事件/事实不进入默认画像或 ES 召回；ARCHIVE 保留历史但排除默认训练重点；MERGE 把 finding 指向已存在 canonical fingerprint；RESTORE 只撤销一条尚未撤销的 correction event 的效果。
+- MERGE 必须有 merge_target_fingerprint 且不能等于 target_key；RESTORE 必须有 reversal_of_correction_id，并且目标修正属于同一 owner、尚未被另一 RESTORE 撤销。
+- payload 保存修正时的目标快照哈希、校验结果和必要的 merge/reversal 信息，不保存完整原始材料。事件插入后不得修改 reason 或 payload。
+- 修正接口的 Idempotency-Key 由应用写入 idempotency_key；相同 owner/key 且请求等价时复用原 correction event，不重复重放；相同 key 对应不同 payload 返回冲突。
+
+### 6. transactional_outbox
+
+用途：记录从 MySQL 事件/投影到 Elasticsearch 私有记忆派生索引的可靠投递任务。它不是事实源，不承载画像状态，也不允许浏览器直接修改。
+
+~~~sql
+CREATE TABLE transactional_outbox (
+  id                 BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+  owner_id           BIGINT UNSIGNED NOT NULL,
+  aggregate_type     VARCHAR(32)     NOT NULL,
+  aggregate_id       BIGINT UNSIGNED NOT NULL,
+  event_id           BIGINT UNSIGNED NULL,
+  operation_type     VARCHAR(32)     NOT NULL,
+  status             VARCHAR(16)     NOT NULL DEFAULT 'pending',
+  attempts           SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  lease_token        VARCHAR(96)     NULL,
+  lease_expires_at   DATETIME(3)     NULL,
+  next_retry_at      DATETIME(3)     NULL,
+  last_error_type    VARCHAR(64)     NULL,
+  last_error_message VARCHAR(512)    NULL,
+  sent_at            DATETIME(3)     NULL,
+  created_at         DATETIME(3)     NOT NULL,
+  updated_at         DATETIME(3)     NOT NULL,
+  UNIQUE KEY uk_outbox_owner_aggregate_operation (owner_id, aggregate_type, aggregate_id, operation_type),
+  KEY idx_outbox_worker_status_retry (status, next_retry_at, id),
+  KEY idx_outbox_owner_status_updated (owner_id, status, updated_at),
+  KEY idx_outbox_owner_event (owner_id, event_id),
+  KEY idx_outbox_lease_expiry (status, lease_expires_at),
+  CONSTRAINT chk_outbox_aggregate_type CHECK (aggregate_type IN ('memory_event','memory_correction_event')),
+  CONSTRAINT chk_outbox_operation CHECK (operation_type IN ('INDEX_UPSERT','INDEX_INVALIDATE','OWNER_REBUILD')),
+  CONSTRAINT chk_outbox_status CHECK (status IN ('pending','leased','sent','retry','dead_letter')),
+  CONSTRAINT chk_outbox_attempts CHECK (attempts >= 0 AND attempts <= 20)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='跨复盘长期记忆 transactional outbox';
+~~~
+
+- 新事件与 outbox 在同一事务中插入；worker 通过租约领取 pending/retry，租约过期可重新领取。成功为 sent，暂时失败按指数退避为 retry，超过 20 次为 dead_letter。
+- ES 文档 ID 固定为 memory:<owner_id>:<event_id>:<fact_index>；重复投递必须 upsert 到同一文档 ID，不得产生重复事实。OWNER_REBUILD 用于从 MySQL 有效事件重建派生索引，不能改变 MySQL 投影。
+- last_error_message 最多 512 字符且必须脱敏；不保存 ES 响应正文、凭据或 embedding。lease_token 仅供 worker 内部使用，不通过 API 返回。
+- outbox retry/dead_letter 只代表派生层投递状态，不代表复盘报告或 MySQL 画像失败。ES 恢复后必须能从未失效事件和当前 correction 状态补齐或重建。
+
+### 7. 删除、重分析替代、幂等和 owner 隔离
+
+- 复盘删除：沿用 Stage 13 的复盘软删除和 pending action 过期；同一事务追加 memory_event.event_type=REVIEW_DELETE，引用该 review 的所有有效事件。事件和 evidence 不物理删除，重放后对应 topic/finding 不再作为 active/default recall。
+- 重分析替代：输入哈希未变化时是 retry，只复用原事件；输入材料、题型、简历版本或分析输入发生实质变化时追加 REVIEW_REPLACE，新事件携带被替代事件 ID，旧事件保持可审计但不再参与当前投影。新的合法候选重新计算计数，不能对旧投影做反向扣除。
+- 事件幂等：memory_event 使用 (owner_id, idempotency_key)，其中 idempotency key 由 review_id + normalized_input_hash + memory_schema_version 组成；owner_sequence 在同一事务内单调递增。普通 retry 不新增事件、投影计数或 outbox。
+- 修正幂等：memory_correction_event 使用 (owner_id, idempotency_key)；相同请求复用事件，不同请求冲突。修正事件也占用 owner_sequence，保证 correction 与 memory event 的重放顺序确定。
+- owner 隔离：所有五张表的读写必须在 SQL 条件中带 owner_id；跨 owner 的 review、event、finding、topic、correction 或 outbox ID 按不存在处理。索引 worker、重建任务和 ES 查询也必须强制 owner 过滤。
+- 删除与恢复：删除/失效只改变重放结果，不删除共享 finding 的其他复盘证据；RESTORE 只撤销对应人工修正，不能恢复已经被其他事件替代或删除的来源事实。
+
+### 8. Phase 1 schema 验收边界
+
+- 本区块完成后只表示五个持久化边界、字段/枚举/索引、不可变事件、删除/替代、幂等、重放和 owner 隔离已形成待确认草案。
+- 本区块不创建 migration，不改变已有 Stage 13 DDL，不新增 GORM model、repository、handler、worker、ES index 或前端代码。
