@@ -2119,3 +2119,197 @@
 | 2026-07-20 | 重冻 Stage 13：简历独立 PDF 资源、20 MB/%PDF- 校验、resume_chunk 分块向量、按题检索和逐题/整场 0-10 评分；旧契约不得继续实现 | 对齐当前产品需求，作为业务代码开发前置条件 |
 | 2026-07-21 | 冻结 `interview_review_run` 脱敏追踪表和按 `run_id` 查询接口；只记录检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料 | 补齐 Stage 13 trace Gate E |
 | 2026-07-21 | 新增面试复盘批量删除接口：当前 owner 选中的 ID 原子软删除，最多 50 条，pending 行动过期 | 补齐后台列表批量清理能力 |
+
+## 跨复盘长期记忆 Phase 1 契约草案，待用户确认
+
+> 本区块只冻结契约草案，不代表业务接口或业务代码已经实现。它服务于“面试复盘 → memoryCandidates → 不可变 memory_event → 当前画像投影 → transactional_outbox”的第一阶段。既有 Stage 13 接口、状态机、报告字段、行动确认和删除接口语义保持不变；后续接入时只在既有成功事务中增加记忆写入边界。
+
+### 1. 适用范围与通用约束
+
+- 事实来源第一版仅为面试复盘分析；AI Coach 对话、学习目标完成记录、普通学习行为和公开 Chat 不产生本模型事件。
+- 所有公开 API 使用现有响应封装 {code,message,data,traceId}。所有记忆 API 使用 Bearer Token + owner role；owner_id 只从已验证 JWT 取得，忽略请求体、查询参数和路径中的 owner 标识。
+- 所有分页参数沿用 page 默认 1、pageSize 默认 20、范围 1-50；时间参数使用 RFC 3339；ID 使用正整数；空结果返回空数组而不是 null。
+- 记忆事件、画像投影和 outbox 必须在同一个 MySQL 事务内提交。ES 不可用、outbox 暂时失败或重试不会阻塞已经完成的复盘报告；MySQL 事务失败时报告的记忆部分和投影全部回滚。
+- 单个候选校验失败不阻塞报告完成：后端跳过该候选并记录脱敏的 rejected candidate 摘要；至少一个合法候选或合法 NOOP 候选时仍可生成一个 memory event。若数据库事务失败，则整批事件、投影和 outbox 均不提交。
+- 模型不能直接提交完整掌握度；只能提交有限范围的 delta。后端重新计算投影值并执行上下界裁剪，不能信任模型传入的 owner、状态、事件时间或最终分数。
+
+### 2. memoryCandidates 内部 JSON 契约
+
+memoryCandidates 是 Agent 分析结果的一部分，仅由 Go 后端接收、校验和归一化；浏览器不能直接提交。顶层必须是数组，最多 32 个元素；未知字段拒绝该候选，不影响同一报告的其他合法候选。
+
+每个元素必须符合以下字段约束：
+
+| 字段 | 类型/长度 | 必填 | 约束 |
+| --- | --- | --- | --- |
+| candidateId | string，1-64 | 是 | 仅用于本次报告内诊断，服务端不把它当主键 |
+| operation | enum | 是 | ADD / UPDATE / IMPROVE / REGRESSION / NOOP |
+| subjectType | enum | 是 | topic_mastery / finding / strength / behavior_signal / communication_pattern / thinking_pattern |
+| topicKey | string，1-128 | 是 | 小写、稳定、不可含 owner 或复盘 ID；同一主题必须使用同一规范化 key |
+| topicLabel | string，1-128 | 是 | 面向用户的主题名 |
+| canonicalFingerprint | string，1-128 | 条件必填 | subjectType=topic_mastery 时可空；其他类型必填，使用稳定 fingerprint，不得使用随机 UUID 或占位值 |
+| title | string，1-160 | 条件必填 | finding、strength、行为/表达/思维类必须有；NOOP 也必须保留可读标题 |
+| observation | string，1-1000 | 是 | 只描述本次复盘可解释的观察，不写未经证实的个人事实 |
+| aliases | string[]，最多 8 个，每项 1-128 | 否 | 只用于匹配同义表达，不得替代 canonical fingerprint |
+| masteryDelta | number | 条件必填 | topic_mastery 必填；范围 -5.00..10.00，最多两位小数；ADD/UPDATE 可为 0，IMPROVE 必须大于 0，REGRESSION 必须小于 0，NOOP 必须为 0 |
+| confidence | number | 是 | 范围 0..1，最多三位小数；不能因缺少证据而填 1 |
+| severity | enum | 条件必填 | finding/风险类为 low / medium / high；strength 和模式类固定为 none |
+| evidence | object[] | 条件必填 | 见下方证据规则；NOOP 也必须有至少一条证据 |
+| sourceReviewId | integer | 是 | 必须等于当前分析的 review ID，服务端不接受跨复盘来源 |
+
+候选的条件规则如下：
+
+- ADD 只能用于本 owner 下不存在的规范化事实；若后端发现已有同一 fingerprint，会将其按 UPDATE 语义归一化，而不会制造第二条 current finding。
+- UPDATE 表示同一事实的新证据或表述变化；IMPROVE 表示已有薄弱点得到当前回答的正向证据；REGRESSION 表示旧问题在当前回答再次出现；NOOP 表示证据不足以改变画像，不能借此创建新的 finding。
+- subjectType=topic_mastery 只允许 ADD/UPDATE/IMPROVE/REGRESSION/NOOP；masteryDelta 只能影响主题掌握度。finding 和行为类候选不能直接提交主题完整分数。
+- confidence、severity、aliases 和 canonicalFingerprint 均由服务端按白名单归一化；模型不能覆盖已有 finding 的 canonical 主键或把两个不可靠的近似问题强行合并。
+- 单次分析同一 topicKey + canonicalFingerprint + subjectType 最多保留一个候选；重复候选按 evidence 合并，evidence_count 可累计，但同一复盘对 times_seen 只计一次。
+
+#### 证据对象与证据规则
+
+每个候选的 evidence 数组最多 8 条；除 NOOP 外至少 1 条，NOOP 必须至少 1 条反证或证据不足说明。每条证据字段为：
+
+~~~json
+{
+  "questionId": 501,
+  "citationKey": "answer:question:501",
+  "evidenceType": "answer",
+  "quote": "通过业务唯一键做幂等。"
+}
+~~~
+
+- questionId 必须是当前 review 中存在且未删除的问题；citationKey 必须属于本轮服务端 citation allowlist；evidenceType 只能是 answer / resume / notion / ai_general。
+- quote 长度为 1-500 个 Unicode 字符，必须是本轮允许的来源摘录或脱敏的证据不足说明；不得提交整份简历、Notion 正文、prompt、密钥或完整模型响应。
+- 同一候选不得重复 questionId + citationKey；最多引用 8 道题、最多 8 个 citation key。证据不足时允许使用 evidenceType=ai_general，但不能据此声称个人经历事实成立。
+- 后端保存 question/citation 关联和有限长度 quote 的脱敏摘要；来源归属、标题和 URL 仍以服务端 allowlist 为准，模型返回值不能覆盖它们。
+
+### 3. 复盘事务中的记忆应用、幂等与重放
+
+分析成功的既有 Stage 13 事务在本 Phase 1 增加以下顺序：校验并归一化 memoryCandidates → 为本次分析分配 owner sequence → 插入一个不可变 memory_event（允许事件内容只有 NOOP）→ 更新或全量重建当前画像投影 → 为每个需要索引的事件插入 outbox → 提交。一个成功的分析输入最多产生一个 memory event。
+
+规范化输入哈希固定覆盖：复盘结构化问答及排序、最终题型和来源、JD 摘要、当前简历版本/摘要、分析契约版本、memory schema 版本，以及会影响候选的检索快照标识。哈希使用 UTF-8 JSON canonicalization 后 SHA-256，输出 64 位小写十六进制字符串。
+
+幂等身份固定为：
+
+~~~text
+owner_id + review_id + normalized_input_hash + memory_schema_version
+~~~
+
+- Go 内部把上述身份编码为 idempotencyKey，长度 1-256；持久化字段 idempotency_key 长度 256，唯一约束始终包含 owner_id。
+- 同一 owner、review、normalized input hash 和 schema version 的 retry 返回已有分析/记忆结果，不新增事件、不增加 times_seen、evidence_count 或 outbox；重复请求可以返回 HTTP 200，响应中 replayed=true。
+- 同一幂等键但 payload/hash 不一致返回 HTTP 409 和错误码 40901（MEMORY_IDEMPOTENCY_CONFLICT），不得覆盖旧事件。
+- 材料、题型、简历版本或分析输入发生实质变化时生成新 hash 和新事件。旧事件保持不可变，由新事件的替代关系在重放时失效；不得物理删除旧事件。
+- 每个 owner 的 owner_sequence 从 1 开始严格递增；分配必须在事务内串行化，唯一约束为 (owner_id, owner_sequence)。投影重放按该序号升序，不能按客户端时间或模型时间排序。
+- 事件重放必须可重复：同一 owner 的同一有效事件集合和 correction event 集合必须得到相同投影。删除、替代、MERGE、RESTORE 都通过追加事件重算，不做不可逆的“反向扣分”。
+
+### 4. 画像查询接口
+
+#### GET /api/private/learning/memory/profile
+
+- 作用：返回当前 owner 的结构化画像，不返回 ES 原始文档，不允许直接编辑投影字段。
+- 查询参数：topicKey 可选；findingStatus 可选，枚举 active / improved / regressed / archived / invalid / merged；subjectType 可选；page、pageSize；include 可选，逗号分隔 topics,findings,signals,timelineSummary，默认全部。
+- 成功响应 data：
+
+~~~json
+{
+  "topics": [{
+    "topicKey": "distributed-idempotency",
+    "topicLabel": "分布式幂等",
+    "masteryScore": 62.5,
+    "confidence": 0.82,
+    "trend": "improving",
+    "timesSeen": 3,
+    "evidenceCount": 5,
+    "firstSeenAt": "2026-07-14T08:00:00Z",
+    "lastSeenAt": "2026-07-22T08:00:00Z",
+    "lastEventId": 801
+  }],
+  "findings": [{
+    "canonicalFingerprint": "idempotency-failure-boundary",
+    "subjectType": "finding",
+    "title": "幂等失败边界仍不完整",
+    "status": "active",
+    "severity": "medium",
+    "confidence": 0.78,
+    "timesSeen": 2,
+    "evidenceCount": 3,
+    "aliases": ["幂等补偿边界"],
+    "mergedIntoFingerprint": null,
+    "firstSeenAt": "2026-07-14T08:00:00Z",
+    "lastSeenAt": "2026-07-22T08:00:00Z",
+    "lastEventId": 801
+  }],
+  "page": 1,
+  "pageSize": 20,
+  "totalTopics": 1,
+  "totalFindings": 1,
+  "projectionVersion": 801,
+  "replayedAt": "2026-07-22T08:00:01Z"
+}
+~~~
+
+- 错误码：40100 未登录；40300 非 owner；40001 查询参数非法；50000 投影读取失败。不存在的 topic/filter 返回空结果。
+
+#### GET /api/private/learning/memory/events
+
+- 作用：查询当前 owner 的脱敏 memory event 时间线，支持审计和重放诊断。
+- 查询参数：reviewId、eventType、effective（all / effective / superseded / invalidated）、from、to、page、pageSize；事件详情默认不返回原始问答全文。
+- 成功响应 data：每项返回 eventId、ownerSequence、reviewId、eventType、eventStatus（派生值）、normalizedInputHash、memorySchemaVersion、candidateCount、acceptedCandidateCount、rejectedCandidateCount、createdAt、supersededByEventId 和脱敏 validationSummary。
+- 错误码：40100 / 40300 / 40001 / 40400（指定 review 不属于当前 owner 时统一按不存在处理）/ 50000。
+
+### 5. 记忆修正查询与修正接口
+
+#### GET /api/private/learning/memory/corrections
+
+- 作用：查询当前 owner 的不可变人工修正事件。
+- 查询参数：reviewId、correctionType、targetType、page、pageSize；correctionType 为 MARK_INVALID / ARCHIVE / MERGE / RESTORE。
+- 成功响应 data：每项返回 correctionEventId、ownerSequence、correctionType、targetType、targetKey、mergeTargetFingerprint、reversalOfCorrectionEventId、reason、createdAt；不返回越权对象或原始材料。
+- 错误码：40100 / 40300 / 40001 / 50000。
+
+#### POST /api/private/learning/memory/corrections
+
+- 作用：追加一条人工修正事件，并在同一事务中重放当前 owner 的受影响投影。该接口不直接 UPDATE memory_topic_mastery_current 或 memory_finding_current。
+- 请求头：Idempotency-Key 必填，1-128 个 ASCII 可打印字符；同一 owner 下重复使用相同 key 必须得到相同结果。
+- 请求 Body：
+
+~~~json
+{
+  "correctionType": "MERGE",
+  "targetType": "finding",
+  "targetKey": "idempotency-failure-boundary",
+  "mergeTargetFingerprint": "idempotency-correct-canonical",
+  "reversalOfCorrectionEventId": null,
+  "reason": "两个 finding 描述的是同一个问题"
+}
+~~~
+
+- correctionType 只能是 MARK_INVALID、ARCHIVE、MERGE、RESTORE；reason 为 1-500 字符，必须说明修正原因。
+- targetType 只能是 finding、topic_mastery、memory_event；targetKey 为 1-128 字符，必须能在当前 owner 的投影或事件中找到。MERGE 必须提供 mergeTargetFingerprint，长度 1-128，且不能与 targetKey 相同；RESTORE 必须提供 reversalOfCorrectionEventId，且该修正属于当前 owner、尚未被撤销。
+- MARK_INVALID 使目标事件/事实不再进入默认画像和检索；ARCHIVE 保留历史并从默认训练重点排除；MERGE 将目标 finding 映射到已存在的 canonical finding，证据和计数在重放中归并；RESTORE 只撤销指定的上一条修正效果，恢复由全部有效事件重放得到的状态。
+- 成功响应：HTTP 201，返回 correctionEventId、ownerSequence、correctionType、projectionVersion、replayed=true；重复幂等请求返回 HTTP 200 和原响应。
+- 错误码：40001 字段/目标/状态非法；40100 / 40300；40400 目标不存在；40901 幂等键冲突；40902 MERGE 目标不存在或 RESTORE 已被撤销；50000 事务或重放失败。
+
+### 6. Outbox 状态查询与错误语义
+
+#### GET /api/private/learning/memory/outbox
+
+- 作用：查询当前 owner 的 ES 派生投递状态，供诊断和有限重试展示；不允许客户端直接改状态。
+- 查询参数：eventId、status（pending / leased / sent / retry / dead_letter）、page、pageSize。
+- 成功响应 data：每项返回 outboxId、eventId、operationType、status、attempts、nextRetryAt、leaseExpiresAt、lastErrorType、脱敏且最多 512 字符的 lastErrorMessage、createdAt、updatedAt。不返回 lease token、ES 凭据或文档正文。
+- Worker 使用指数退避；同一 outbox 记录最多 20 次自动尝试，超过后为 dead_letter，人工/运维重试只能重新调度原记录，不创建第二个事件。ES 写入按 memory:<owner_id>:<event_id>:<fact_index> 幂等。
+- 错误码：40100 / 40300 / 40001 / 50000。outbox 为 retry 或 dead_letter 不表示复盘失败；客户端应显示“记忆检索派生层待补偿”，当前 MySQL 画像仍为准。
+
+### 7. 统一错误与 owner 隔离规则
+
+- 40001：请求字段、枚举、长度、范围、证据 allowlist 或分页参数不合法；不得部分写入。
+- 40100：缺少或无效 Bearer Token。
+- 40300：Token 有效但不是 owner；不得通过错误信息泄露资源存在性。
+- 40400：资源不属于当前 owner 或不存在，统一返回，不暴露其他 owner 的 ID、事件数或时间线。
+- 40901：幂等 key 已绑定不同 payload/hash；原事件和投影保持不变。
+- 40902：修正目标状态与操作不相容，例如合并到不存在的 canonical finding 或恢复已恢复的修正。
+- 50000：事务、投影重放或持久化失败；调用方可按 retry policy 重试，服务端必须保证相同幂等身份不会重复累计。
+- 任何错误日志只能记录 traceId、owner 内部诊断标识、事件/运行 ID、错误类型和计数；不能记录问答全文、简历正文、Notion 正文、prompt、Token 或完整模型响应。
+
+### 8. Phase 1 验收边界
+
+- 本区块完成后只表示 memoryCandidates、查询/修正接口、幂等、owner 隔离、owner_sequence、retry 和错误语义已形成待确认草案。
+- 本区块不授权创建 migration、GORM model、repository、handler、worker、ES mapping、前端页面或修改 Stage 13 既有接口实现。
