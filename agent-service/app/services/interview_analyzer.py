@@ -483,6 +483,7 @@ def analyze_interview_review(
         questions=question_results,
         citations=list(all_citations.values()),
         suggestions=generated.suggestions,
+        memoryCandidates=generated.memory_candidates,
         trace=trace,
     )
 

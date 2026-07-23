@@ -164,6 +164,85 @@ class InterviewAnalysisSuggestion(InterviewAnalysisModel):
     payload: Dict[str, Any] = Field(default_factory=dict)
 
 
+MemoryCandidateOperation = Literal["ADD", "UPDATE", "IMPROVE", "REGRESSION", "NOOP"]
+MemoryCandidateSubjectType = Literal[
+    "topic_mastery",
+    "finding",
+    "strength",
+    "behavior_signal",
+    "communication_pattern",
+    "thinking_pattern",
+]
+MemoryCandidateEvidenceType = Literal["answer", "resume", "notion", "ai_general"]
+MemoryCandidateSeverity = Literal["none", "low", "medium", "high"]
+
+
+class InterviewMemoryEvidence(InterviewAnalysisModel):
+    question_id: int = Field(alias="questionId", gt=0)
+    citation_key: str = Field(alias="citationKey", min_length=1)
+    evidence_type: MemoryCandidateEvidenceType = Field(alias="evidenceType")
+    quote: str = Field(min_length=1, max_length=500)
+
+
+class InterviewMemoryCandidate(InterviewAnalysisModel):
+    candidate_id: str = Field(alias="candidateId", min_length=1, max_length=64)
+    operation: MemoryCandidateOperation
+    subject_type: MemoryCandidateSubjectType = Field(alias="subjectType")
+    topic_key: str = Field(
+        alias="topicKey",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[a-z0-9][a-z0-9._-]*$",
+    )
+    topic_label: str = Field(alias="topicLabel", min_length=1, max_length=128)
+    canonical_fingerprint: str = Field(default="", alias="canonicalFingerprint", max_length=128)
+    title: str = Field(default="", max_length=160)
+    observation: str = Field(min_length=1, max_length=1000)
+    aliases: List[str] = Field(default_factory=list, max_length=8)
+    mastery_delta: float = Field(default=0, alias="masteryDelta", ge=-5, le=10)
+    confidence: float = Field(ge=0, le=1)
+    severity: MemoryCandidateSeverity = "none"
+    evidence: List[InterviewMemoryEvidence] = Field(default_factory=list, max_length=8)
+    source_review_id: int = Field(alias="sourceReviewId", gt=0)
+
+    @model_validator(mode="after")
+    def validate_contract_rules(self) -> "InterviewMemoryCandidate":
+        if any(len(alias) < 1 or len(alias) > 128 for alias in self.aliases):
+            raise ValueError("memory candidate aliases must be 1-128 characters")
+        if self.mastery_delta is not None:
+            decimal_places = len(format(self.mastery_delta, "f").partition(".")[2].rstrip("0"))
+            if decimal_places > 2:
+                raise ValueError("masteryDelta must have at most two decimal places")
+
+        is_topic_mastery = self.subject_type == "topic_mastery"
+        if is_topic_mastery:
+            if self.severity != "none":
+                raise ValueError("topic_mastery severity must be none")
+        else:
+            if not self.canonical_fingerprint:
+                raise ValueError("non-topic memory candidates require canonicalFingerprint")
+            if not self.title or self.operation == "NOOP":
+                if not self.title:
+                    raise ValueError("memory candidate title is required")
+            if self.mastery_delta is not None:
+                raise ValueError("only topic_mastery may specify masteryDelta")
+            if self.subject_type == "finding":
+                if self.severity not in {"low", "medium", "high"}:
+                    raise ValueError("finding severity must be low, medium, or high")
+            elif self.severity != "none":
+                raise ValueError("non-finding memory candidate severity must be none")
+
+        if self.operation == "IMPROVE" and self.subject_type == "topic_mastery" and self.mastery_delta <= 0:
+            raise ValueError("IMPROVE topic_mastery requires a positive masteryDelta")
+        if self.operation == "REGRESSION" and self.subject_type == "topic_mastery" and self.mastery_delta >= 0:
+            raise ValueError("REGRESSION topic_mastery requires a negative masteryDelta")
+        if self.operation == "NOOP" and self.mastery_delta != 0:
+            raise ValueError("NOOP masteryDelta must be zero")
+        if not self.evidence:
+            raise ValueError("memory candidates require at least one evidence item")
+        return self
+
+
 class InterviewAnalyzeResponse(InterviewAnalysisModel):
     run_id: str = Field(alias="runId")
     knowledge_status: Literal["fresh", "cached", "unavailable"] = Field(alias="knowledgeStatus")
@@ -173,6 +252,11 @@ class InterviewAnalyzeResponse(InterviewAnalysisModel):
     questions: List[InterviewAnalyzeQuestionResult]
     citations: List[InterviewAnalysisCitation] = Field(default_factory=list)
     suggestions: List[InterviewAnalysisSuggestion] = Field(default_factory=list)
+    memory_candidates: List[InterviewMemoryCandidate] = Field(
+        default_factory=list,
+        alias="memoryCandidates",
+        max_length=32,
+    )
     trace: InterviewRunTraceSummary = Field(default_factory=InterviewRunTraceSummary)
 
     @model_validator(mode="after")
@@ -193,6 +277,8 @@ class InterviewAnalyzeResponse(InterviewAnalysisModel):
             referenced.extend(finding.evidence_citation_keys)
         for suggestion in self.suggestions:
             referenced.extend(suggestion.evidence_citation_keys)
+        for candidate in self.memory_candidates:
+            referenced.extend(evidence.citation_key for evidence in candidate.evidence)
 
         unknown = sorted(set(referenced) - allowed)
         if unknown:

@@ -233,6 +233,7 @@ class InterviewAnalyzerTests(unittest.TestCase):
         self.assertTrue(response.questions[0].analysis.score_rationale)
         self.assertEqual(response.questions[0].analysis.answer_evidence, ["通过业务唯一键和失败补偿处理。"])
         self.assertEqual(response.report.average_score, response.questions[0].analysis.score)
+        self.assertEqual(response.memory_candidates, [])
 
     def test_score_uses_frozen_anchor_for_empty_answer(self):
         response = analyze_interview_review(

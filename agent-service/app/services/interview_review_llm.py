@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.models.interview_analysis import (
     InterviewAnalysisModel,
     InterviewAnalysisSuggestion,
+    InterviewMemoryCandidate,
     InterviewQuestionAnalysisPayload,
     InterviewReportPayload,
 )
@@ -41,6 +42,9 @@ _SYSTEM_PROMPT = (
     "每个 finding 的 fingerprint 必须是稳定、可复用的语义标识，不能使用 f1、f2、finding-1、weakness-1 这类序号占位符；"
     "title、observation 和 newFindings 必须写可读的问题描述，newFindings 不能只重复 fingerprint。"
     "suggestions 只能为 goal_update 或 plan_update，并且必须引用已有 finding；没有完整 payload 时不要输出 suggestion。"
+    "memoryCandidates 必须是最多 32 项的顶层数组；每项只能使用 candidateId、operation、subjectType、topicKey、topicLabel、canonicalFingerprint、title、observation、aliases、masteryDelta、confidence、severity、evidence、sourceReviewId，"
+    "候选只能引用当前题目及当前题目的 allowedCitationKeys；evidence 的 questionId、citationKey、evidenceType、quote 必须来自当前上下文，不能跨题拼接。"
+    "memoryCandidates 只能描述本次当前问答可解释的候选变化，不能输出完整个人画像、历史画像、未提供的跨复盘事实或最终掌握度；证据不足时输出空数组或合法 NOOP。"
     "goal_update payload 必须是 {target:\"learning_goal\",updateType:\"goal_update\",goal:{title,description,goalType,priority,deadline,status}}；"
     "plan_update payload 必须是 {target:\"learning_plan\",updateType:\"plan_update\",plan:{goalId,title,description,source,status,startDate,endDate},tasks:[{title,description,taskType,status,priority,estimatedMinutes,dueDate,sortOrder}]}，"
     "字段不得扩展，缺少必要结构时不要猜测。平均分、Markdown、行动 ID 由服务端生成。"
@@ -90,6 +94,11 @@ class InterviewLLMReviewPayload(InterviewAnalysisModel):
     report: InterviewReportPayload
     questions: list[InterviewLLMQuestionResult]
     suggestions: list[InterviewAnalysisSuggestion] = Field(default_factory=list)
+    memory_candidates: list[InterviewMemoryCandidate] = Field(
+        default_factory=list,
+        alias="memoryCandidates",
+        max_length=32,
+    )
 
 
 def _strip_json_fence(content: str) -> str:
@@ -141,6 +150,11 @@ def _context_payload(context: InterviewReviewLLMContext) -> dict[str, Any]:
             "profile": "当前 analyze 契约未提供独立个人画像字段。",
             "weaknesses": "当前 analyze 契约未提供历史薄弱点字段。",
             "strengths": "当前 analyze 契约未提供历史强项字段。",
+        },
+        "memoryCandidateRules": {
+            "maxItems": 32,
+            "scope": "只描述当前题目/当前回答/当前 evidence，不能输出完整画像",
+            "evidence": "每条 evidence 的 citationKey 必须来自对应题目的 allowedCitationKeys",
         },
     }
 
@@ -577,6 +591,28 @@ def _validate_payload(payload: InterviewLLMReviewPayload, context: InterviewRevi
         if any(question_id not in expected_ids for question_id in suggestion.evidence_question_ids):
             raise ValueError("interview_review_llm_suggestion_question_invalid")
         _validate_citation_keys(suggestion.evidence_citation_keys, all_allowed, "suggestion")
+    seen_candidates: set[tuple[str, str, str]] = set()
+    question_by_id = {item.question_id: item for item in context.questions}
+    for candidate in payload.memory_candidates:
+        identity = (candidate.topic_key, candidate.canonical_fingerprint, candidate.subject_type)
+        if identity in seen_candidates:
+            raise ValueError("interview_review_llm_memory_candidate_duplicate")
+        seen_candidates.add(identity)
+        for evidence in candidate.evidence:
+            question = question_by_id.get(evidence.question_id)
+            if question is None:
+                raise ValueError("interview_review_llm_memory_candidate_question_invalid")
+            if evidence.citation_key not in question.citation_keys:
+                raise ValueError("interview_review_llm_memory_candidate_citation_invalid")
+            _validate_citation_keys([evidence.citation_key], set(question.citation_keys), "memory_candidate")
+            if evidence.evidence_type == "answer" and not evidence.citation_key.startswith("answer:"):
+                raise ValueError("interview_review_llm_memory_candidate_evidence_type_mismatch")
+            if evidence.evidence_type == "resume" and not evidence.citation_key.startswith("resume:"):
+                raise ValueError("interview_review_llm_memory_candidate_evidence_type_mismatch")
+            if evidence.evidence_type == "notion" and not evidence.citation_key.startswith("notion:"):
+                raise ValueError("interview_review_llm_memory_candidate_evidence_type_mismatch")
+            if evidence.evidence_type == "ai_general" and evidence.citation_key != "ai_general":
+                raise ValueError("interview_review_llm_memory_candidate_evidence_type_mismatch")
     return payload
 
 
@@ -624,7 +660,7 @@ class DeepSeekInterviewReviewLLM:
     def analyze(self, context: InterviewReviewLLMContext) -> InterviewLLMReviewPayload:
         prompt = (
             "请分析以下当前面试复盘上下文并严格返回 JSON。"
-            "所有引用必须使用对应题目的 allowedCitationKeys。\n\n"
+            "所有引用必须使用对应题目的 allowedCitationKeys；memoryCandidates 只能引用当前题目/当前 allowlist，不能输出完整画像。\n\n"
             + json.dumps(_context_payload(context), ensure_ascii=False, indent=2)
         )
         first_response = ""
