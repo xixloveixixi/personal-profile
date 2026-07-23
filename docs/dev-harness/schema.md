@@ -962,9 +962,9 @@
 | 2026-07-20 | 重冻 `resume_document`、SQLite `memory_vectors.resume_chunk`、简历替换清理和逐题/整场 0-10 评分字段 | 简历独立长期维护，按题检索上下文，旧契约不得继续实现 |
 | 2026-07-21 | 增加面试问题分类与可编辑来源字段；分析结果记录检索状态和个人证据使用状态 | 支持首次模型分类、用户校正，以及普通八股命中个人资料时仍禁止生成个人 citation |
 
-## 跨复盘长期记忆 Phase 1 schema 草案，待用户确认
+## 已冻结表（跨复盘长期记忆 Phase 1）
 
-> 本区块只冻结面试复盘跨记忆链路的 schema 草案，不创建 migration、model、repository、handler 或索引资源。既有 Stage 13 表和语义不变；memory_event、当前投影、correction event 与 transactional_outbox 是新闭环的事件溯源边界。
+> 本区块冻结面试复盘跨记忆链路的 schema。既有 Stage 13 表和语义不变；memory_event、当前投影、correction event 与 transactional_outbox 是新闭环的事件溯源边界。
 
 ### 1. 总体不变量
 
@@ -1177,5 +1177,5 @@ CREATE TABLE transactional_outbox (
 
 ### 8. Phase 1 schema 验收边界
 
-- 本区块完成后只表示五个持久化边界、字段/枚举/索引、不可变事件、删除/替代、幂等、重放和 owner 隔离已形成待确认草案。
-- 本区块不创建 migration，不改变已有 Stage 13 DDL，不新增 GORM model、repository、handler、worker、ES index 或前端代码。
+- 本区块已冻结五个持久化边界、字段/枚举/索引、不可变事件、删除/替代、幂等、重放和 owner 隔离。
+- 后续可按本 schema 创建 migration、GORM model、repository、handler、worker 和 ES index；不得改变已有 Stage 13 DDL 或绕过事件重放边界。

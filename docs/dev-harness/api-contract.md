@@ -2120,9 +2120,9 @@
 | 2026-07-21 | 冻结 `interview_review_run` 脱敏追踪表和按 `run_id` 查询接口；只记录检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料 | 补齐 Stage 13 trace Gate E |
 | 2026-07-21 | 新增面试复盘批量删除接口：当前 owner 选中的 ID 原子软删除，最多 50 条，pending 行动过期 | 补齐后台列表批量清理能力 |
 
-## 跨复盘长期记忆 Phase 1 契约草案，待用户确认
+## 已冻结接口（跨复盘长期记忆 Phase 1）
 
-> 本区块只冻结契约草案，不代表业务接口或业务代码已经实现。它服务于“面试复盘 → memoryCandidates → 不可变 memory_event → 当前画像投影 → transactional_outbox”的第一阶段。既有 Stage 13 接口、状态机、报告字段、行动确认和删除接口语义保持不变；后续接入时只在既有成功事务中增加记忆写入边界。
+> 本区块冻结“面试复盘 → memoryCandidates → 不可变 memory_event → 当前画像投影 → transactional_outbox”的接口边界。既有 Stage 13 接口、状态机、报告字段、行动确认和删除接口语义保持不变；后续实现只能在本契约范围内增加记忆查询、修正、派生索引和 Retrieve 能力。
 
 ### 1. 适用范围与通用约束
 
@@ -2309,7 +2309,7 @@ owner_id + review_id + normalized_input_hash + memory_schema_version
 - 50000：事务、投影重放或持久化失败；调用方可按 retry policy 重试，服务端必须保证相同幂等身份不会重复累计。
 - 任何错误日志只能记录 traceId、owner 内部诊断标识、事件/运行 ID、错误类型和计数；不能记录问答全文、简历正文、Notion 正文、prompt、Token 或完整模型响应。
 
-### 8. Phase 1 验收边界
+### 8. Phase 1 契约验收边界
 
-- 本区块完成后只表示 memoryCandidates、查询/修正接口、幂等、owner 隔离、owner_sequence、retry 和错误语义已形成待确认草案。
-- 本区块不授权创建 migration、GORM model、repository、handler、worker、ES mapping、前端页面或修改 Stage 13 既有接口实现。
+- 本区块已冻结 memoryCandidates、查询/修正接口、幂等、owner 隔离、owner_sequence、retry 和错误语义。
+- 本区块允许按既有契约实现 migration、GORM model、repository、handler、worker、ES mapping 和历史 Retrieve；不得修改 Stage 13 既有接口语义。

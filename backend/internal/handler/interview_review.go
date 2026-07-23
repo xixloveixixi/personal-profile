@@ -21,6 +21,7 @@ import (
 	"gorm.io/datatypes"
 
 	"github.com/jiangyixi/personal-profile/backend/internal/config"
+	"github.com/jiangyixi/personal-profile/backend/internal/memory"
 	"github.com/jiangyixi/personal-profile/backend/internal/model"
 	"github.com/jiangyixi/personal-profile/backend/internal/repository"
 )
@@ -197,6 +198,7 @@ type agentAnalyzeResponse struct {
 	Questions           []agentAnalyzeQuestionResult `json:"questions"`
 	Citations           []agentAnalyzeCitation       `json:"citations"`
 	Suggestions         []agentAnalyzeSuggestion     `json:"suggestions"`
+	MemoryCandidates    json.RawMessage              `json:"memoryCandidates"`
 	Trace               agentRunTraceSummary         `json:"trace"`
 }
 
@@ -1200,6 +1202,15 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 		fail("Agent 响应格式错误")
 		return
 	}
+	memoryCandidates := make([]memory.Candidate, 0)
+	if len(result.MemoryCandidates) > 0 && string(result.MemoryCandidates) != "null" {
+		decoded, decodeErr := memory.DecodeCandidates(result.MemoryCandidates)
+		if decodeErr != nil {
+			fail("Agent 记忆候选格式错误")
+			return
+		}
+		memoryCandidates = decoded
+	}
 	expectedQuestionIDs := make(map[uint64]bool, len(questions))
 	for _, question := range questions {
 		expectedQuestionIDs[question.ID] = false
@@ -1270,7 +1281,29 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 			snapshot = &value
 		}
 	}
-	if err := h.reviewRepo.SaveAnalysis(ownerID, review.ID, result.Report, analyses, citations, result.KnowledgeStatus, result.AnalysisVersion, snapshot, actions); err != nil {
+	questionOwnership := make(map[uint64]bool, len(questions))
+	for _, question := range questions {
+		questionOwnership[question.ID] = true
+	}
+	citationAllowlist := make(map[string]bool, len(result.Citations)+len(questions))
+	for _, citation := range result.Citations {
+		citationAllowlist[citation.SourceKey] = true
+	}
+	for _, question := range questions {
+		citationAllowlist[fmt.Sprintf("answer:question:%d", question.ID)] = true
+	}
+	citationQuestionOwnership := make(map[string]map[uint64]bool, len(citationOwners)+len(questions))
+	for citationKey, owners := range citationOwners {
+		allowedQuestions := make(map[uint64]bool, len(owners))
+		for _, questionID := range owners {
+			allowedQuestions[questionID] = true
+		}
+		citationQuestionOwnership[citationKey] = allowedQuestions
+	}
+	for _, question := range questions {
+		citationQuestionOwnership[fmt.Sprintf("answer:question:%d", question.ID)] = map[uint64]bool{question.ID: true}
+	}
+	if err := h.reviewRepo.SaveAnalysis(ownerID, review.ID, result.Report, analyses, citations, result.KnowledgeStatus, result.AnalysisVersion, snapshot, actions, repository.InterviewReviewMemoryInput{RunID: runID, MemorySchemaVersion: repository.MemorySchemaVersion, NormalizedInputHash: repository.ComputeInterviewReviewMemoryInputHash(*review, questions, result.AnalysisVersion), Candidates: memoryCandidates, Validation: memory.ValidationContext{ReviewID: review.ID, QuestionOwnership: questionOwnership, CitationAllowlist: citationAllowlist, CitationQuestionOwnership: citationQuestionOwnership}}); err != nil {
 		fail("保存分析结果失败")
 		return
 	}

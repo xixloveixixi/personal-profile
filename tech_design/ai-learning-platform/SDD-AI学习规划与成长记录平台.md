@@ -6,9 +6,9 @@
 | --- | --- |
 | 文档名称 | AI 学习规划与成长记录平台软件设计文档 |
 | 文档类型 | SDD / Software Design Document |
-| 当前版本 | V1.1 |
+| 当前版本 | V1.3 |
 | 编写日期 | 2026-05-10 |
-| 最近更新 | 2026-07-14（Stage 13 面试复盘与 Notion 证据库） |
+| 最近更新 | 2026-07-23（Notion 标题感知章节切分设计） |
 | 关联产品 | 个人作品集升级项目 |
 | 技术方向 | Next.js 前台 + Notion 内容/私有证据 + Go 后端 + MySQL/Supabase + AI Agent |
 
@@ -37,6 +37,7 @@ V1 需要完成以下能力：
 - 新增基础权限控制，区分公开区、私有区、后台管理区。
 - 扩展 AI Agent，使其可以基于长期画像和历史进度生成学习计划与复盘建议。
 - 新增私有面试复盘：解析问答文档，结合本次简历、JD 和 Notion 私有证据库生成带来源的逐题报告，并把行动建议接回学习闭环。
+- 在面试复盘之上建立跨复盘长期记忆：通过 Extract → Update → Projection → Retrieve → Next Training 形成结构化画像、历史事实检索和下一次训练重点调整闭环。
 
 ### 2.3 非功能目标
 
@@ -107,6 +108,7 @@ V1 只实现 `guest` 与 `owner` 两类角色，不设计复杂 RBAC。
 - 前台体现 Next.js App Router、流式 AI 交互、Notion 内容集成能力。
 - 后端体现 Go、数据库建模、鉴权、接口设计、后台管理能力。
 - AI 层体现 ReAct Agent、长期记忆、上下文隔离、结构化任务生成能力。
+- 长期记忆层体现事件溯源、结构化画像投影、Transactional Outbox 和 Hybrid Search 的可恢复演进能力。
 
 ## 5. 总体架构设计
 
@@ -121,6 +123,9 @@ graph TD
 
     PublicApp --> NotionSource["Notion Blog 数据源"]
     NotionEvidence["Notion 私有项目/实习证据库"] --> PrivateIndex["Elasticsearch 私有向量索引"]
+    MemoryEvents["面试复盘记忆事件"] --> MemoryProjection["MySQL 画像投影"]
+    MemoryEvents --> MemoryOutbox["Transactional Outbox"]
+    MemoryOutbox --> InterviewMemoryIndex["Elasticsearch 面试记忆索引"]
     PublicApp --> GoApi["Go REST API"]
     PublicApp --> NextAgent["Next.js 公开 AI Agent 层"]
     PrivateApp --> PythonAgent["Python Learning Coach / 复盘 Agent"]
@@ -131,6 +136,8 @@ graph TD
     PythonAgent --> GoApi
     PythonAgent --> LLM
     PrivateIndex --> PythonAgent
+    MemoryProjection --> PythonAgent
+    InterviewMemoryIndex --> PythonAgent
     GoApi --> Database["MySQL 数据库"]
     GoApi --> ObjectStorage["对象存储 可选"]
 ```
@@ -143,6 +150,7 @@ graph TD
 | 博客模块 | Next.js + Notion | 博客数据继续由 Notion 提供，不进入 Go CRUD |
 | 私有学习模块 | Next.js | Dashboard、学习画像、目标、计划、进度、周复盘 |
 | 面试复盘模块 | Next.js + Go + Python Agent | 问答解析、校正、带来源分析、参考答案和待确认行动 |
+| 跨复盘长期记忆模块 | Go + MySQL + Python Agent + Elasticsearch | 记忆候选、事件重放、画像投影、历史事实检索和下一次复盘上下文 |
 | AI Agent 模块 | Next.js API + Python Agent | Next.js 保留公开问答；Python Agent 负责 Learning Coach、计划生成和私有面试复盘 |
 | 后端服务模块 | Go | 鉴权、公开内容接口、学习数据接口、AI 数据持久化接口 |
 | 后台管理模块 | Go 管理接口 | 管理个人信息、项目、站点配置、学习数据、系统日志 |
@@ -166,6 +174,7 @@ graph TD
 | 学习进度 | 暂无 | Go 后端 + 数据库 | 是 |
 | 周复盘 | 暂无 | Go 后端 + 数据库 | 是 |
 | 面试复盘 | 暂无 | Go 后端 + MySQL | 是 |
+| 跨复盘长期记忆 | 当前仅有单次报告字段和 fingerprint 基础 | MySQL 事件/画像投影 + Elasticsearch 派生索引 | 是，默认私有 |
 | 面试个人证据 | Notion 专用资料数据库 | Notion 真源 + Elasticsearch 私有派生索引 | 仅索引元数据进入私有检索层 |
 | AI 对话与记忆 | 暂无持久化 | Go 后端 + 数据库 | 是 |
 
@@ -626,6 +635,19 @@ AI 建议必须按写入目标做语义分流，不能把所有学习相关信�
 
 现有 suggestions 查询增加 `reviewId`，创建建议增加 `sourceInterviewReviewId`。复盘只能创建 pending 建议，accept/reject 继续使用 Stage 12 已冻结事务。
 
+#### 9.13.1 跨复盘长期记忆接口边界（设计确认，待 Phase 1 冻结）
+
+跨复盘长期记忆只接收面试复盘作为事实来源，不接入 AI Coach 对话、学习目标完成记录或其他学习行为。建议的接口能力分为四组，具体路径、请求字段、响应 DTO、错误码和分页语义必须在进入编码前冻结到 `docs/dev-harness/api-contract.md`：
+
+| 能力 | 设计职责 | 写入边界 |
+| --- | --- | --- |
+| 画像查询 | 查询主题掌握度、薄弱点、强项、行为模式、趋势、来源和事件时间线 | owner 只读当前投影，不直接编辑模型字段 |
+| 画像修正 | 标记错误、归档、合并、恢复或撤销修正 | 只能追加 correction event，不直接 UPDATE 画像快照 |
+| 记忆状态/运维 | 查询 memory event、outbox 投递状态和重试结果 | 只返回当前 owner 的脱敏状态 |
+| 复盘记忆应用 | 在分析成功事务内应用 `memoryCandidates` | 只能由后端校验后生成一个不可变 `memory_event` |
+
+普通分析 retry 必须幂等；只有复盘材料、题目分类或分析输入发生实质变化时，才生成新的记忆事件。复盘删除、重分析替代和人工修正都必须支持事件失效与画像重放，不能只删除当前展示字段。
+
 ### 9.14 博客接口边界
 
 Go 后端不提供以下接口：
@@ -1009,13 +1031,44 @@ Go 后端不提供以下接口：
 
 ### 10.24 私有 Notion 派生索引 `private_notion_chunks_current`
 
-该索引位于 Elasticsearch 8.x，不属于 MySQL 业务真源。它保存 Notion 专用项目、实习和经历数据库的页面分块、页面标题、URL、更新时间、内容指纹和 embedding。
+该索引位于 Elasticsearch 8.x，不属于 MySQL 业务真源。它保存 Notion 专用项目、实习和经历数据库的章节 chunk、页面元数据、标题路径、更新时间、内容指纹和 embedding。
 
-- 物理索引使用 `private_notion_chunks_v1`，通过 alias `private_notion_chunks_current` 原子切换；与公开 `knowledge_vectors` 物理隔离。
-- Elasticsearch 不对浏览器开放，只允许服务端 API key；每次查询必须过滤 `owner_id + notion_database_id`。
-- 使用 IK 中文分词、BM25 + dense vector 混合检索；检索结果仍需经过 citation allowlist。
-- 页面变更通过 `last_edited_time + content_hash` 增量替换全部 chunk。
-- Notion 不可用时可以读取最近缓存，但不能降级到公开索引。
+#### 数据来源与章节切分
+
+- 私有 RAG 直接读取 Notion database/page/block API 返回的 block JSON；不依赖 Markdown/HTML 转换。公开博客的 `notion-to-md` 路径与私有 RAG 保持边界。
+- database query 和 block children API 分页读取；带 `has_children` 的 block 递归展开，最大递归深度为 24，并检测重复 block/cycle 风险。
+- `heading_1` / `heading_2` / `heading_3` 维护标题栈。每个 chunk 对应一个标题下的直接正文，直到下一个标题；父级不重复包含所有子级正文。
+- chunk metadata 保存 `heading_path`、`heading_path_text`、`section_title`、`heading_level`、`segment_index` 和 `chunking_version`。示例路径为 `产品手册 > 退款政策 > 申请流程`。
+- 页面没有标题时保留 `char-v1` 的 1200 字符固定切分；标题前正文归入页面标题路径。单章节默认上限为 4000 字符，超长时优先按段落边界拆分，并保留相同标题路径。
+- `content` 保存章节正文；`search_text` 为标题路径 + 正文；embedding 对 `search_text` 生成，避免标题信息在向量检索中丢失。
+
+#### 索引版本与字段
+
+- 当前 alias 为 `private_notion_chunks_current`，旧物理索引为 `private_notion_chunks_v1`；新版使用 `private_notion_chunks_v2`，完成全量重建、评测和 smoke 后再原子切换 alias。
+- v2 mapping 增加 `heading_path`（keyword 数组）、`heading_path_text`（text + keyword）、`section_title`（text + keyword）、`heading_level`（integer）、`segment_index`（integer）、`chunking_version`（keyword）和 `search_text`（text）。
+- v2 仍与公开 `knowledge_vectors` 物理隔离，ES 不对浏览器开放，只允许服务端访问。
+- 每次查询必须过滤 `owner_id + notion_database_id`；使用 IK 中文分词、BM25 + dense vector 混合检索，检索结果仍需经过 citation allowlist。
+- 页面内容、标题层级或规范化 block 结构变化时，`content_hash` 变化并触发整页重切。snapshot reader 遇到缺少 `chunking_version` 或非 `heading-v2` 文档时必须判定为 stale，不能错误跳过。
+- Notion 不可用时可以读取最近私有缓存，但不能降级到公开索引；解析、embedding 或 bulk 失败时保留旧 alias 数据。
+
+### 10.25 跨复盘长期记忆数据模型（设计确认，待 Phase 1 冻结）
+
+长期记忆采用“不可变事件 + 当前投影 + 派生检索”的三层模型：
+
+1. **memory_event**：保存经过后端校验的单次复盘记忆增量、来源复盘、分析输入哈希、事件类型、owner_sequence 和规范化 JSON。它是画像重放和审计的事件真源，不可修改。
+2. **结构化画像投影**：保存 topic_mastery、薄弱点生命周期、强项、行为信号、沟通模式、思维模式、分数趋势及其来源摘要，供 Go API 和下一次复盘快速读取。它是 memory_event 的查询投影，不是独立事实源。
+3. **transactional_outbox**：与事件和画像投影在同一 MySQL 事务中写入，记录 ES 同步操作、租约、重试、退避和 dead-letter 状态，避免 MySQL 已提交而 ES 任务丢失。
+4. **private_interview_memory_current**：独立的 Elasticsearch 版本化 alias，按记忆事实追加文档，保存主题掌握度证据、薄弱点、改善/regression、强项和行为信号的可检索内容。ES 可从 MySQL 事件重建，不是真源。
+
+该模型与已有 AI Coach 的 agent_memory 有明确边界：agent_memory 继续服务通用 Agent 记忆接口；本节的 memory_event 和画像投影只服务面试复盘跨记忆链路，不复用旧表来承载事件溯源、薄弱点生命周期或面试记忆检索。
+
+事件重放规则：当前画像等于按 owner 的单调 owner_sequence 重放所有有效 memory_event 与 correction event；同一复盘中多道题支持同一 finding 时，times_seen 按复盘事件增加一次，evidence_count 可累计多条题目证据。单次主题掌握度变化使用 0–100 的渐进 delta，后端限制单次正向最多 +10、单次 regression 最多 -5。
+
+薄弱点使用 canonical fingerprint、alias 和语义候选匹配；不能可靠匹配时宁可新增，不强行合并。用户的错误标记、归档、合并和恢复都追加 correction event，并立即影响下一次复盘的上下文。
+
+ES 召回采用精确 fingerprint/topic、BM25、kNN embedding 和 MySQL 当前 active 画像四路结果；BM25 与 kNN 使用 RRF 融合，再加入时间衰减。时间只影响排序，不自动使长期未改善问题失效；ES 故障时由 MySQL 画像兜底，并记录检索降级状态。
+
+以上表和索引名称、字段、DDL、唯一约束及迁移顺序仅在本 SDD 中表达架构意图，正式实现前必须同步冻结到 `docs/dev-harness/schema.md`，冻结前禁止编写 model、repository、handler 或 migration。
 
 ## 11. AI Agent 设计
 
@@ -1126,11 +1179,11 @@ AI 教练可以在对话中推断“这条信息适合补充到学习画像”�
 
 复盘评分采用 TechSpar 已验证的固定刻度：`0=完全跑偏`、`3=有印象但理解有误`、`5=大方向对但浅`、`7=理解正确且有自己思考`、`10=深入透彻`。评分不是唯一结果；每题必须同时输出评分理由、候选人原话证据、理解判断、技术错误/遗漏点和可执行改进建议。
 
-Agent 编排采用一次性批处理 pipeline：材料提取 → 自由文本 Q&A 解析 → 按题检索简历和 Notion → citation allowlist → 逐题分析 → 整体总结 → 画像更新建议 → pending 训练行动。第一版不引入为交互式模拟面试设计的 LangGraph 阶段图；Agent 不直接写正式学习数据，Go 负责状态机、校验、幂等、事务和确认写入。
+Agent 编排采用一次性批处理 pipeline：材料提取 → 自由文本 Q&A 解析 → 读取当前画像并按题检索简历、Notion 和历史面试记忆 → citation allowlist → 逐题分析 → 整体总结 → 同轮生成 memoryCandidates → Go 确定性校验、事件重放和画像投影 → transactional outbox → pending 训练行动。第一版不引入为交互式模拟面试设计的 LangGraph 阶段图；Agent 不直接写正式学习数据，Go 负责状态机、校验、幂等、事务和确认写入。
 
 分析成功后可以创建 `weakness` 和 `plan_update` pending 建议，但不能直接写正式知识上下文、计划或任务。按需参考答案复用同一检索与引用规则。
 
-### 11.6 计划生成输出格式
+### 11.7 计划生成输出格式
 
 AI 生成学习计划时必须输出结构化 JSON，便于落库：
 
@@ -1198,6 +1251,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 - 计划生成失败日志。
 - 周复盘生成失败日志。
 - 面试材料解析失败、分析失败、Notion 私有索引状态和 citation 校验失败日志；日志只记录 ID、状态和脱敏错误。
+- 跨复盘 memory event 应用、画像重放、outbox 投递、ES Hybrid Search、召回降级和 memory update 失败日志；不记录原始 prompt、完整模型响应或敏感材料。
 
 关键监控指标：
 
@@ -1207,6 +1261,7 @@ AI 生成学习计划时必须输出结构化 JSON，便于落库：
 - AI 生成失败率。
 - Notion 博客拉取失败率。
 - 私有 Notion 索引命中率、缓存降级率、无效 citation 数量和面试分析耗时。
+- 面试记忆精确/BM25/kNN 命中率、RRF 召回质量、outbox pending/dead-letter 数量和画像更新失败率。
 - Go API 平均响应时间。
 
 ### 12.5 数据备份与隐私
@@ -1308,6 +1363,32 @@ Stage 13 面试复盘验收链路：
 5. 用户确认复盘训练行动后，学习目标/计划/任务写入成功，知识图谱保持不变。
 6. guest 与公开 Chat 均无法访问复盘和私有 Notion 索引。
 
+跨复盘长期记忆验收链路（Phase 1-5 完成后）：
+
+1. 连续三次面试复盘能够观察同一问题的 ADD → UPDATE/IMPROVE → REGRESSION 生命周期，且同一次 retry 不重复累计。
+2. 复盘成功后 MySQL 的 memory_event、画像投影和 transactional_outbox 在同一事务内存在；ES 暂不可用不阻塞复盘，恢复后由 Worker 补齐。
+3. 下一次复盘能够读取 active 薄弱点、主题趋势和相关历史事实；同义表达可通过精确/BM25/kNN + RRF 召回。
+4. 用户标记错误、归档或合并后，下一次复盘立即使用修正后的画像，且事件时间线可审计、可重放。
+5. 训练行动仍为 pending，只有用户确认后才写入学习目标、计划和任务。
+
+长期记忆评测验收补充：
+
+1. 建立版本化、脱敏的跨复盘评测集，覆盖 ADD、UPDATE、IMPROVE、REGRESSION、NOOP、同义表达、错误合并、删除重算、重分析替代、retry 幂等和人工合并。
+2. 固定对比“不读取历史”“MySQL 画像 only”“BM25-only”和“精确召回 + BM25 + kNN + RRF + 时间衰减”四种方案，至少记录记忆操作 Macro-F1、finding 合并 F1、Recall@K/MRR/nDCG、重复/无效召回率。
+3. 记录画像重放 P50/P95、历史记忆查询 P50/P95、Outbox 最终一致性延迟和补偿成功率；性能结果必须绑定事件量、索引规模、并发度和运行环境。
+4. 每次评测保存数据集、模型、Prompt、memory schema、ES alias、代码 commit 和失败样本版本；设计阶段不填写未经实测的准确率、延迟或上线结论。
+
+### 14.5 私有 Notion chunk A/B 评测
+
+标题感知章节切分必须与旧版固定字符切分进行同语料对比，不能只凭单元测试或主观检索样例宣称收益：
+
+1. `char-v1` 使用旧版 1200 字符、无 overlap 固定切分；`heading-v2` 使用标题层级章节切分、标题路径 metadata 和路径增强 `search_text`。两者使用相同页面、问题集、embedding provider、ES 版本、owner/database 过滤和 top-k。
+2. 固定脱敏评测集版本为 `notion-chunking-v1`，至少包含 10 个页面和 40 个带 expected page / expected heading path 的问题，覆盖 H1/H2/H3、标题跳级、重复标题、无标题页面、标题前正文、嵌套 block、表格和超长章节。
+3. 同时评测 BM25-only 与 hybrid 路径，记录页面级/章节级 `Recall@1/3/5`、`MRR@5`、`nDCG@5`、正确标题路径命中率和 citation 可回溯率。
+4. 记录标题路径准确率、章节边界完整率、孤立正文比例、重复文本比例、平均 chunks/page、embedding 文档数、索引大小以及 ES 检索 P50/P95。
+5. 报告 `docs/evals/notion-chunking-report.md` 必须记录旧版绝对值、新版绝对值、百分点变化、相对变化、样本量、运行环境、provider、ES 版本和失败 case ID；真实 Notion benchmark 只保留脱敏聚合指标。
+6. 固定评测集上的标题路径准确率必须为 100%，新版页面级 `Recall@5` 不得低于旧版，章节级 `Recall@5`、`MRR@5` 或 `nDCG@5` 至少有一项提升且其他主要指标无明显回退。只有真实报告中的数字才能用于简历表述。
+
 ## 15. 实施计划
 
 ### V1：最小闭环
@@ -1331,6 +1412,7 @@ Stage 13 面试复盘验收链路：
 范围：
 
 - 面试复盘：问答文档解析、Notion 私有证据引用、逐题报告、按需参考答案和待确认改进计划（Stage 13 / FB-10）。
+- 跨复盘长期记忆：Extract 候选、事件溯源画像、Transactional Outbox、面试记忆 Hybrid Search 和后台修正（Stage 13 后续迭代）。
 - 技能短板分析。
 - 学习热力图。
 - 学习趋势图。
@@ -1353,7 +1435,9 @@ Stage 13 面试复盘验收链路：
 | --- | --- | --- |
 | 后台页面选型未定 | Go 管理接口 + Swagger / Postman / 自研前端后台均可 | V1 优先保证管理接口可用，后台页面可后置 |
 | 登录方案未定 | JWT、NextAuth、第三方 Auth 均可 | 若 Go 是主后端，建议 Go 签发 JWT |
-| 向量库是否进入 V1 | 长期记忆可以先用 MySQL 文本存储 | V1 不强制上向量库 |
+| 面试记忆召回质量 | 单纯关键词召回可能漏掉同义表达，错误关联会污染长期画像 | 使用精确召回 + BM25 + kNN + RRF；证据不足时 NOOP，不强行合并 |
+| MySQL 与 ES 一致性 | MySQL 画像成功但 ES 投递可能丢失 | memory_event、画像投影和 transactional_outbox 同事务；Worker 重试、租约和 dead-letter |
+| 向量索引可用性 | ES 或 embedding 不可用会降低历史召回 | MySQL 当前画像兜底，记录 retrieval_status，ES 作为可重建派生层 |
 | AI 输出不稳定 | 计划生成可能格式不合法 | 使用 JSON Schema 校验和失败重试 |
 | Notion 稳定性 | Notion API 失败会影响博客 | 保留缓存和错误降级页面 |
 | 数据源迁移成本 | 项目和个人信息从 JSON 迁移到 DB | 先支持 DB，保留 JSON fallback |

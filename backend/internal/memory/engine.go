@@ -79,9 +79,10 @@ type Candidate struct {
 }
 
 type ValidationContext struct {
-	ReviewID          uint64
-	QuestionOwnership map[uint64]bool
-	CitationAllowlist map[string]bool
+	ReviewID                  uint64
+	QuestionOwnership         map[uint64]bool
+	CitationAllowlist         map[string]bool
+	CitationQuestionOwnership map[string]map[uint64]bool
 }
 
 type Rejection struct {
@@ -220,6 +221,9 @@ func normalizeCandidate(raw Candidate, ctx ValidationContext) (Candidate, string
 		}
 		if !ctx.CitationAllowlist[e.CitationKey] {
 			return c, "citation_not_allowed", "citationKey is not in the server allowlist"
+		}
+		if owners, scoped := ctx.CitationQuestionOwnership[e.CitationKey]; scoped && !owners[e.QuestionID] {
+			return c, "citation_not_allowed", "citationKey is not allowed for this question"
 		}
 		if !validEvidenceType(e.EvidenceType) {
 			return c, "evidence_type_invalid", "evidenceType is not supported"

@@ -1,5 +1,173 @@
 # 研发 Harness 进度日志
 
+## 2026-07-23（Notion 标题感知章节切分设计）
+
+### 今日完成
+
+- 用户确认采用叶子章节切分：按 Notion `heading_1` / `heading_2` / `heading_3` 构建独立章节，并在 metadata 中保存完整标题路径。
+- 明确 Notion RAG 直接解析 block JSON，不依赖 Markdown/HTML 转换；递归读取 `has_children`，保留标题、列表、toggle、代码和表格文本。
+- 明确 `char-v1` 与 `heading-v2` 的同语料 A/B 评测，覆盖页面级/章节级 Recall、MRR、nDCG、citation 溯源、重复率和延迟，实际指标才能用于简历表述。
+- 新增设计规格：`docs/superpowers/specs/2026-07-23-notion-heading-aware-chunking-design.md`。
+
+### 当前边界
+
+- 本闭环只完成设计确认和评测方案，没有修改 Agent、Elasticsearch、Go API、MySQL 或前端实现。
+- 进入实现前需完成 spec review；实现后必须提交旧版/新版评测报告和真实数据支撑。
+
+### Gate 状态
+
+- [x] 设计目标、章节切分规则、metadata、索引迁移和 A/B 评测方案已确认。
+- [ ] heading-v2 实现、ES v2 重建、固定评测集和真实 benchmark 尚未开始。
+
+## 2026-07-23（跨复盘长期记忆 Phase 3 Day 1：复盘事务持久化）
+
+### 今日完成
+
+- 用户确认 Phase 3 Day 1 Gate C：理解复盘完成事务、不可变 memory event、结构化 projection、幂等 retry 和 transactional outbox 的最小边界。
+- 使用 subagent 在隔离 worktree 补充 `ComputeInterviewReviewMemoryInputHash` 测试，覆盖相同输入稳定，以及问题文本/题型/顺序、JD、简历摘要和分析版本变化均生成不同 hash。
+- Agent 复盘响应的 `memoryCandidates` 已通过严格 JSON 解码进入 Go；后端按当前 owner/review/question/citation allowlist 校验候选，单项非法降为审计 rejection，不阻塞整份报告。
+- 复盘分析成功时，在同一 MySQL 事务内保存 report、不可变 `memory_event`（包括全候选非法时的 NOOP）、结构化主题/finding projection 和非 NOOP 的 `transactional_outbox`；owner sequence、owner 隔离和 MySQL 自增 event ID 已接入。
+- 修正相同幂等键的持久化边界：retry 只有在事件类型、规范化 payload 和 validation summary 一致时才复用；同 key payload 不一致返回 `memory.ErrIdempotencyConflict`，避免静默吞掉变化。
+
+### 当前边界
+
+- 本 Day 不做画像查询 API、人工 correction API、Elasticsearch Worker/index mapping、历史 Retrieve 接入或后台前端页面。
+- ES 仍是后续可重建派生检索层；SQLite embedding 仍只服务现有简历向量缓存，不作为跨复盘长期记忆真源。
+- 未进行真实在线 LLM、浏览器完整复盘或 ES 运行时验收；本闭环先完成后端事务与确定性测试。
+
+### 验收结果
+
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./internal/handler ./internal/repository ./internal/memory`：通过。
+- `agent-service/.venv/bin/python -m unittest discover -s tests -p 'test*.py'`：128/128 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Phase 3 Day 1 Gate E：候选严格解码/校验、事务写入、owner 隔离、幂等 retry、NOOP 审计和 outbox 边界完成代码与测试验证。
+- [ ] Phase 3 Day 1 Gate E：真实 MySQL 端到端复盘保存、故障回滚、查询 API 和 ES 派生层仍待后续闭环。
+
+### 产出物检查
+
+- 文件变更：`backend/internal/handler/interview_review.go`、`backend/internal/memory/engine.go`、`backend/internal/repository/interview_review_analysis.go`、`backend/internal/repository/interview_review_analysis_test.go`、`docs/dev-harness/progress-log.md`、`tech_design/ai-learning-platform/SDD-AI学习规划与成长记录平台.md`、`docs/superpowers/specs/2026-07-22-cross-review-memory-design.md`。本轮没有删除文件；其中生产代码和文档中的其他修改均为此前用户/主线程已有工作，已保留。
+- 验收结果：见上方 Go/Python/Harness/diff-check 结果。
+- 本闭环 Gate：Phase 3 Day 1 的代码与离线测试项完成；真实运行时项未宣称完成。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进 Phase 3 Day 2；当前主线程暂停，不直接进入画像 API、ES Worker 或 Retrieve。
+
+## 2026-07-23（跨复盘长期记忆 Phase 2 Day 2：固定评测集）
+
+### 今日完成
+
+- 用户确认 Phase 2 Day 2 Gate C：理解 Engine/Replay、事件替代与删除重算、候选去重与 alias 匹配、retry 幂等和人工 MERGE 的最小用法。
+- 使用 subagent 在隔离 worktree 完成并合并 `backend/internal/memory/eval_test.go`，建立版本化脱敏固定评测集 `memory-eval-v1`。
+- 评测覆盖 ADD、UPDATE/alias、IMPROVE、REGRESSION、NOOP、同复盘多题去重、相近但不同 finding 不误合并、删除重算、重分析替代、retry 幂等和人工 MERGE。
+- runner 只比较稳定业务字段（画像投影、事件状态和合并结果），不把时间、随机数据库 ID、payload hash、幂等键和原始证据文本写入黄金结果；失败时输出场景和字段差异。
+
+### 当前边界
+
+- 本 Day 仍只修改评测测试，不接数据库、GORM、handler、路由、Agent、Elasticsearch 或前端。
+- 评测集验证当前确定性 fingerprint/alias 策略；语义相似自动合并和历史检索质量评测留待后续匹配/检索闭环。
+
+### 验收结果
+
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./internal/memory`：通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+- 固定评测 runner：12/12 场景通过。
+
+### Gate 状态
+
+- [x] Phase 2 Day 2 Gate E：固定评测集和黄金结果覆盖 12 个核心记忆生命周期场景。
+- [x] Phase 2 Day 2 Gate E：全量 Go 测试、memory vet 和 Harness 自检通过。
+- [ ] Phase 3：尚未开始，等待用户确认本闭环产出物。
+
+### 提交
+
+- subagent 提交：`b37bc25 test: add cross-review memory evaluation cases`。
+- 主分支合并提交：已合并至当前 main。
+
+## 2026-07-22（跨复盘长期记忆 Phase 2 Day 1：确定性 Update Engine）
+
+### 今日完成
+
+- 用户确认 Phase 2 Gate C：理解“候选校验 → finding 匹配 → 不可变事件 → owner_sequence 重放”的最小学习内容。
+- 在 `backend/internal/memory` 新增无持久化领域引擎：候选严格解码、字段/证据 allowlist 校验、归一化、ADD / UPDATE / IMPROVE / REGRESSION / NOOP、finding 精确 fingerprint/alias 匹配、事件幂等输入、事件替代/删除和 correction replay。
+- 明确同一复盘内重复候选只计一次 `timesSeen`，但合并证据；NOOP 不改变任何画像投影；不可靠文本相似不自动合并，等待后续评测后的语义匹配层。
+- 增加表格驱动测试，覆盖候选拒绝、越权 question/citation、操作语义、重复证据、retry 幂等、owner_sequence、删除/替代和 MARK_INVALID / ARCHIVE / MERGE / RESTORE。
+
+### 当前边界
+
+- 本 Day 只实现内存领域逻辑和测试，没有新增 handler、router、GORM model/repository、migration、ES worker、Agent 接入或前端页面。
+- `memoryCandidates` 尚未接入现有复盘分析事务；Transactional Outbox 和画像数据库投影留在 Phase 3。
+
+### 验收结果
+
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./internal/memory`：通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Phase 2 Day 1 Gate E：候选校验、五种操作、事件重放、幂等和 correction replay 已有定向测试。
+- [x] Phase 2 Day 1 Gate E：Go backend 全量测试通过。
+- [ ] Phase 2 Day 2：固定评测集和更细的事件/投影黄金结果仍待下一闭环。
+
+### 提交
+
+- 实现提交：`5effce4 feat: add deterministic cross-review memory update engine`。
+- 主分支合并提交：`14192f9 feat: merge deterministic cross-review memory update engine`。
+
+## 2026-07-22（跨复盘长期记忆设计确认与总设计文档同步）
+
+### 今日完成
+
+- 用户确认采用跨复盘长期记忆完整闭环：Extract → Update → Projection → Retrieve → Next Training。
+- 完成书面设计规格：docs/superpowers/specs/2026-07-22-cross-review-memory-design.md。
+- 将总体架构、模块边界、面试复盘接口边界、数据模型意图、Agent pipeline、Hybrid Search、Transactional Outbox、验收链路和风险项同步到 SDD：tech_design/ai-learning-platform/SDD-AI学习规划与成长记录平台.md。
+- 明确第一版只从面试复盘提取记忆；MySQL 事件和结构化画像是长期记忆真源，Elasticsearch 是可重建派生层；训练行动仍需用户确认。
+
+### 当前边界
+
+- 本闭环只完成设计和 SDD 同步，没有修改 docs/dev-harness/api-contract.md 或 docs/dev-harness/schema.md，没有新增业务 model / repository / handler / migration。
+- Phase 1 进入前仍需先冻结 API/schema，并确认对应 Gate C 学习内容；Gate C 只能由用户勾选。
+
+### 验收结果
+
+- npm run harness:check：0 errors，7 项检查通过。
+- git diff --check：通过。
+
+### Gate 状态
+
+- [x] 设计规格已完成并获用户确认。
+- [x] 总设计文档 SDD 已同步。
+- [ ] Phase 1 API/schema 冻结：尚未开始。
+- [ ] 任何业务编码：尚未开始。
+
+## 2026-07-22（跨复盘长期记忆评测方案补充）
+
+### 今日完成
+
+- 在跨复盘长期记忆设计规格和总 SDD 中补充固定评测集、对比基线、质量指标、性能指标和可复现评测记录。
+- 评测覆盖 ADD / UPDATE / IMPROVE / REGRESSION / NOOP、同义表达、错误合并、删除重算、重分析替代、retry 幂等和人工合并。
+- 明确后续记录 Macro-F1、finding 合并 F1、Recall@K、MRR、nDCG、画像重放 P50/P95、记忆查询 P50/P95、Outbox 补偿成功率和最终一致性延迟。
+- 明确设计阶段只冻结指标定义和验收方法，不填写未经实测的“500+ 事件”“<200ms”或上线结果。
+
+### 当前边界
+
+- 本次仍只修改设计文档和事实日志，没有创建评测脚本、评测数据集或业务代码。
+- 评测集版本、基线结果和性能数字待实现阶段产生真实产物后再记录。
+
+### 验收结果
+
+- git diff --check：通过。
+- npm run harness:check：0 errors，7 项检查通过。
+
 ## 2026-07-22（Stage 13 Gate F 用户确认与阶段归档）
 
 ### 今日完成
