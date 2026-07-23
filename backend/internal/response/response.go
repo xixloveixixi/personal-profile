@@ -40,6 +40,16 @@ func Accepted(c *gin.Context, data any) {
 	})
 }
 
+// Created returns a successful resource-creation response.
+func Created(c *gin.Context, data any) {
+	c.JSON(201, Body{
+		Code:    0,
+		Message: "ok",
+		Data:    data,
+		TraceID: traceID(c),
+	})
+}
+
 // Fail 返回错误响应。
 func Fail(c *gin.Context, httpCode int, bizCode int, message string) {
 	c.JSON(httpCode, Body{
