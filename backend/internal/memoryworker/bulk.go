@@ -8,8 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jiangyixi/personal-profile/backend/internal/memory"
 )
 
 func StableDocumentID(ownerID, eventID uint64, factIndex int) (string, error) {
@@ -71,6 +74,53 @@ func BuildBulkBody(indexAlias string, facts []MemoryFact) (string, error) {
 		body.WriteByte('\n')
 	}
 	return body.String(), nil
+}
+
+func BuildOwnerDeleteBody(ownerID uint64) (string, error) {
+	if ownerID == 0 {
+		return "", errors.New("memory owner is invalid")
+	}
+	return buildDeleteByQueryBody([]map[string]any{{"term": map[string]any{"owner_id": ownerID}}})
+}
+
+func BuildCorrectionInvalidateBody(ownerID uint64, correction memory.CorrectionEvent) (string, error) {
+	if ownerID == 0 || correction.OwnerID != ownerID || correction.CorrectionEventID == 0 {
+		return "", errors.New("memory correction identity is invalid")
+	}
+	if correction.CorrectionType != memory.CorrectionMarkInvalid && correction.CorrectionType != memory.CorrectionArchive && correction.CorrectionType != memory.CorrectionMerge {
+		return "", errors.New("correction type cannot be applied as index invalidation")
+	}
+	filters := []map[string]any{{"term": map[string]any{"owner_id": ownerID}}}
+	key := strings.TrimSpace(correction.TargetKey)
+	if key == "" {
+		return "", errors.New("correction target key is empty")
+	}
+	switch correction.TargetType {
+	case "memory_event":
+		eventID, err := strconv.ParseUint(key, 10, 64)
+		if err != nil || eventID == 0 {
+			return "", errors.New("memory event correction target is invalid")
+		}
+		filters = append(filters, map[string]any{"term": map[string]any{"event_id": eventID}})
+	case memory.SubjectFinding:
+		filters = append(filters, map[string]any{"term": map[string]any{"canonical_fingerprint": key}})
+	case memory.SubjectTopic:
+		filters = append(filters, map[string]any{"term": map[string]any{"topic_key": key}})
+	default:
+		return "", errors.New("correction target type is invalid")
+	}
+	return buildDeleteByQueryBody(filters)
+}
+
+func buildDeleteByQueryBody(filters []map[string]any) (string, error) {
+	if len(filters) == 0 {
+		return "", errors.New("delete by query filters are required")
+	}
+	body, err := json.Marshal(map[string]any{"query": map[string]any{"bool": map[string]any{"filter": filters}}})
+	if err != nil {
+		return "", fmt.Errorf("encode delete by query: %w", err)
+	}
+	return string(body), nil
 }
 
 func validFactStatus(value string) bool {
@@ -154,6 +204,44 @@ func (s *HTTPBulkSink) Bulk(ctx context.Context, indexAlias, body string, expect
 				return errors.New("Elasticsearch bulk response contains an item error")
 			}
 		}
+	}
+	return nil
+}
+
+func (s *HTTPBulkSink) DeleteByQuery(ctx context.Context, indexAlias, body string) error {
+	if !validIndexAlias(indexAlias) || strings.TrimSpace(body) == "" {
+		return errors.New("invalid Elasticsearch delete by query request")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+"/"+url.PathEscape(indexAlias)+"/_delete_by_query?conflicts=proceed", strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if s.APIKey != "" {
+		request.Header.Set("Authorization", "ApiKey "+s.APIKey)
+	}
+	client := s.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, response.Body)
+		return fmt.Errorf("Elasticsearch delete by query returned HTTP %d", response.StatusCode)
+	}
+	var payload struct {
+		TimedOut bool              `json:"timed_out"`
+		Failures []json.RawMessage `json:"failures"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		return fmt.Errorf("decode Elasticsearch delete by query response: %w", err)
+	}
+	if payload.TimedOut || len(payload.Failures) > 0 {
+		return errors.New("Elasticsearch delete by query response contains failures")
 	}
 	return nil
 }

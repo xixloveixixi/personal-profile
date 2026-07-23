@@ -31,8 +31,8 @@ func TestBuildEventModelSerializesPayloadAndValidationSummary(t *testing.T) {
 	}
 	var payload struct {
 		Candidates []memory.Candidate `json:"normalizedCandidates"`
-		ReviewID   uint64              `json:"sourceReviewId"`
-		Questions  []uint64            `json:"sourceQuestionIds"`
+		ReviewID   uint64             `json:"sourceReviewId"`
+		Questions  []uint64           `json:"sourceQuestionIds"`
 	}
 	if err := json.Unmarshal(row.Payload, &payload); err != nil {
 		t.Fatalf("payload is not JSON: %v", err)
@@ -76,5 +76,16 @@ func TestBuildEventModelBindsAndRejectsOwnerMismatch(t *testing.T) {
 func TestFindMemoryIdempotencyQueriesIncludeOwner(t *testing.T) {
 	if memoryIdempotencyWhereClause != "owner_id = ? AND idempotency_key = ?" {
 		t.Fatalf("idempotency predicate lost owner scope: %q", memoryIdempotencyWhereClause)
+	}
+}
+
+func TestCorrectionOutboxOperationPolicy(t *testing.T) {
+	for _, correctionType := range []string{memory.CorrectionMarkInvalid, memory.CorrectionArchive, memory.CorrectionMerge} {
+		if got := correctionOutboxOperation(correctionType); got != "INDEX_INVALIDATE" {
+			t.Fatalf("correction %s operation = %q", correctionType, got)
+		}
+	}
+	if got := correctionOutboxOperation(memory.CorrectionRestore); got != "OWNER_REBUILD" {
+		t.Fatalf("restore operation = %q", got)
 	}
 }

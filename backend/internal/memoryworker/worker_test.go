@@ -62,7 +62,10 @@ func (s *fakeStore) FailMemoryOutbox(ownerID, outboxID uint64, _ string, errorTy
 }
 
 type fakeEventSource struct {
-	events map[string]model.MemoryEvent
+	events             map[string]model.MemoryEvent
+	historyEvents      []memory.MemoryEvent
+	historyCorrections []memory.CorrectionEvent
+	corrections        map[uint64]memory.CorrectionEvent
 }
 
 func (s fakeEventSource) GetMemoryEvent(ownerID, eventID uint64) (model.MemoryEvent, error) {
@@ -73,11 +76,25 @@ func (s fakeEventSource) GetMemoryEvent(ownerID, eventID uint64) (model.MemoryEv
 	return event, nil
 }
 
+func (s fakeEventSource) ListMemoryHistory(ownerID uint64) ([]memory.MemoryEvent, []memory.CorrectionEvent, error) {
+	return append([]memory.MemoryEvent(nil), s.historyEvents...), append([]memory.CorrectionEvent(nil), s.historyCorrections...), nil
+}
+
+func (s fakeEventSource) GetMemoryCorrection(ownerID, correctionID uint64) (memory.CorrectionEvent, error) {
+	correction, ok := s.corrections[correctionID]
+	if !ok {
+		return memory.CorrectionEvent{}, errors.New("correction not found")
+	}
+	return correction, nil
+}
+
 type fakeSink struct {
-	err      error
-	aliases  []string
-	bodies   []string
-	expected []int
+	err          error
+	deleteErr    error
+	aliases      []string
+	bodies       []string
+	expected     []int
+	deleteBodies []string
 }
 
 func (s *fakeSink) Bulk(_ context.Context, alias, body string, expected int) error {
@@ -87,8 +104,13 @@ func (s *fakeSink) Bulk(_ context.Context, alias, body string, expected int) err
 	return s.err
 }
 
+func (s *fakeSink) DeleteByQuery(_ context.Context, _ string, body string) error {
+	s.deleteBodies = append(s.deleteBodies, body)
+	return s.deleteErr
+}
+
 func TestProcessOnceIndexesAndCompletes(t *testing.T) {
-	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 101, OwnerID: 7, OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 101, OwnerID: 7, AggregateType: "memory_event", OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
 	sink := &fakeSink{}
 	event := testEvent(7, 42, memory.OperationAdd)
 	worker, err := New(Config{Store: store, EventSource: fakeEventSource{events: map[string]model.MemoryEvent{"7:42": event}}, Sink: sink, IndexAlias: DefaultIndexAlias, LeaseToken: func() string { return "lease-7" }, Now: fixedNow})
@@ -108,7 +130,7 @@ func TestProcessOnceIndexesAndCompletes(t *testing.T) {
 }
 
 func TestProcessOnceBulkErrorMovesItemToRetry(t *testing.T) {
-	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 102, OwnerID: 7, OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 102, OwnerID: 7, AggregateType: "memory_event", OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
 	sink := &fakeSink{err: errors.New("ES unavailable")}
 	worker := mustWorker(t, store, testEventSource(7, 42), sink)
 	processed, err := worker.ProcessOnce(context.Background())
@@ -121,7 +143,7 @@ func TestProcessOnceBulkErrorMovesItemToRetry(t *testing.T) {
 }
 
 func TestProcessOnceUnsupportedOperationIsNotAcknowledged(t *testing.T) {
-	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 103, OwnerID: 7, OperationType: "OWNER_REBUILD", Attempts: 20}}}}
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 103, OwnerID: 7, OperationType: "UNKNOWN_OPERATION", Attempts: 20}}}}
 	worker := mustWorker(t, store, fakeEventSource{}, &fakeSink{})
 	if _, err := worker.ProcessOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -132,7 +154,7 @@ func TestProcessOnceUnsupportedOperationIsNotAcknowledged(t *testing.T) {
 }
 
 func TestProcessOnceRejectsOwnerMismatch(t *testing.T) {
-	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 104, OwnerID: 7, OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 104, OwnerID: 7, AggregateType: "memory_event", OperationType: IndexUpsertOperation, EventID: uint64Ptr(42)}}}}
 	event := testEvent(8, 42, memory.OperationAdd)
 	worker := mustWorker(t, store, fakeEventSource{events: map[string]model.MemoryEvent{"7:42": event}}, &fakeSink{})
 	if _, err := worker.ProcessOnce(context.Background()); err != nil {
@@ -140,6 +162,69 @@ func TestProcessOnceRejectsOwnerMismatch(t *testing.T) {
 	}
 	if len(store.completed) != 0 || len(store.failed) != 1 || store.failed[0].errorType != "owner_mismatch" {
 		t.Fatalf("owner mismatch state = %#v/%#v", store.completed, store.failed)
+	}
+}
+
+func TestProcessOnceInvalidatesCorrectionWithOwnerScopedQuery(t *testing.T) {
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 105, OwnerID: 7, AggregateType: "memory_correction_event", AggregateID: 11, OperationType: IndexInvalidateOperation}}}}
+	source := fakeEventSource{corrections: map[uint64]memory.CorrectionEvent{11: {CorrectionEventID: 11, OwnerID: 7, CorrectionType: memory.CorrectionMarkInvalid, TargetType: memory.SubjectFinding, TargetKey: "error-boundary"}}}
+	sink := &fakeSink{}
+	worker := mustWorker(t, store, source, sink)
+	if processed, err := worker.ProcessOnce(context.Background()); err != nil || processed != 1 {
+		t.Fatalf("ProcessOnce() = %d, %v", processed, err)
+	}
+	if len(store.completed) != 1 || len(sink.deleteBodies) != 1 || len(sink.bodies) != 0 {
+		t.Fatalf("completion/delete/bulk = %#v/%#v/%#v", store.completed, sink.deleteBodies, sink.bodies)
+	}
+	if !strings.Contains(sink.deleteBodies[0], `"owner_id":7`) || !strings.Contains(sink.deleteBodies[0], `"canonical_fingerprint":"error-boundary"`) {
+		t.Fatalf("delete query is not owner scoped: %s", sink.deleteBodies[0])
+	}
+}
+
+func TestProcessOnceRebuildsRestoredOwnerFacts(t *testing.T) {
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 106, OwnerID: 7, AggregateType: "memory_correction_event", AggregateID: 12, OperationType: OwnerRebuildOperation}}}}
+	initial := testDomainEvent(7, 42, 1, "error-boundary")
+	corrections := []memory.CorrectionEvent{
+		{CorrectionEventID: 11, OwnerID: 7, OwnerSequence: 2, CorrectionType: memory.CorrectionMarkInvalid, TargetType: memory.SubjectFinding, TargetKey: "error-boundary"},
+		{CorrectionEventID: 12, OwnerID: 7, OwnerSequence: 3, CorrectionType: memory.CorrectionRestore, TargetType: memory.SubjectFinding, TargetKey: "error-boundary", ReversalOfCorrectionID: 11},
+	}
+	source := fakeEventSource{historyEvents: []memory.MemoryEvent{initial}, historyCorrections: corrections, corrections: map[uint64]memory.CorrectionEvent{12: corrections[1]}}
+	sink := &fakeSink{}
+	worker := mustWorker(t, store, source, sink)
+	if processed, err := worker.ProcessOnce(context.Background()); err != nil || processed != 1 {
+		t.Fatalf("ProcessOnce() = %d, %v", processed, err)
+	}
+	if len(sink.deleteBodies) != 1 || len(sink.bodies) != 1 || !strings.Contains(sink.bodies[0], `"_id":"memory:7:42:0"`) {
+		t.Fatalf("rebuild requests = %#v/%#v", sink.deleteBodies, sink.bodies)
+	}
+	if !strings.Contains(sink.deleteBodies[0], `"owner_id":7`) || len(store.completed) != 1 {
+		t.Fatalf("rebuild owner/completion = %s/%#v", sink.deleteBodies[0], store.completed)
+	}
+}
+
+func TestProcessOnceRebuildRejectsForeignHistory(t *testing.T) {
+	store := &fakeStore{owners: []uint64{7}, items: map[uint64][]*model.TransactionalOutbox{7: {{ID: 107, OwnerID: 7, AggregateType: "memory_correction_event", AggregateID: 12, OperationType: OwnerRebuildOperation}}}}
+	foreign := testDomainEvent(8, 42, 1, "foreign")
+	source := fakeEventSource{historyEvents: []memory.MemoryEvent{foreign}, corrections: map[uint64]memory.CorrectionEvent{12: {CorrectionEventID: 12, OwnerID: 7, CorrectionType: memory.CorrectionRestore, TargetType: memory.SubjectFinding, TargetKey: "foreign", ReversalOfCorrectionID: 11}}}
+	worker := mustWorker(t, store, source, &fakeSink{})
+	if _, err := worker.ProcessOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.completed) != 0 || len(store.failed) != 1 || store.failed[0].errorType != "owner_mismatch" {
+		t.Fatalf("foreign history state = %#v/%#v", store.completed, store.failed)
+	}
+}
+
+func TestFactsFromHistoryFiltersInvalidAndArchivedFacts(t *testing.T) {
+	event := testDomainEvent(7, 42, 1, "invalid-finding")
+	event.Candidates = append(event.Candidates, testCandidate("archived-finding", "归档事实"))
+	corrections := []memory.CorrectionEvent{
+		{CorrectionEventID: 11, OwnerID: 7, OwnerSequence: 2, CorrectionType: memory.CorrectionMarkInvalid, TargetType: memory.SubjectFinding, TargetKey: "invalid-finding"},
+		{CorrectionEventID: 12, OwnerID: 7, OwnerSequence: 3, CorrectionType: memory.CorrectionArchive, TargetType: memory.SubjectFinding, TargetKey: "archived-finding"},
+	}
+	facts, err := FactsFromHistory([]memory.MemoryEvent{event}, corrections)
+	if err != nil || len(facts) != 0 {
+		t.Fatalf("filtered facts = %#v, %v", facts, err)
 	}
 }
 
@@ -180,6 +265,14 @@ func testEvent(ownerID, eventID uint64, operation string) model.MemoryEvent {
 
 func testEventSource(ownerID, eventID uint64) fakeEventSource {
 	return fakeEventSource{events: map[string]model.MemoryEvent{stringValue(ownerID) + ":" + stringValue(eventID): testEvent(ownerID, eventID, memory.OperationAdd)}}
+}
+
+func testDomainEvent(ownerID, eventID, sequence uint64, fingerprint string) memory.MemoryEvent {
+	return memory.MemoryEvent{EventID: eventID, OwnerID: ownerID, OwnerSequence: sequence, ReviewID: 1, EventType: memory.EventReviewApply, CreatedAt: fixedNow(), Candidates: []memory.Candidate{testCandidate(fingerprint, fingerprint)}}
+}
+
+func testCandidate(fingerprint, title string) memory.Candidate {
+	return memory.Candidate{CandidateID: fingerprint, Operation: memory.OperationAdd, SubjectType: memory.SubjectFinding, TopicKey: "go", TopicLabel: "Go", CanonicalFingerprint: fingerprint, Title: title, Observation: title, Severity: "medium", Confidence: 0.8}
 }
 
 func eventPayload(t *testing.T, candidates []memory.Candidate) []byte {

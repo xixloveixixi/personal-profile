@@ -19,12 +19,14 @@ import (
 )
 
 const (
-	IndexUpsertOperation = "INDEX_UPSERT"
-	DefaultIndexAlias    = "private_interview_memory_current"
-	DefaultPollInterval  = 2 * time.Second
-	DefaultLeaseDuration = 30 * time.Second
-	DefaultMaxPerPoll    = 10
-	MaxErrorMessage      = 512
+	IndexUpsertOperation     = "INDEX_UPSERT"
+	IndexInvalidateOperation = "INDEX_INVALIDATE"
+	OwnerRebuildOperation    = "OWNER_REBUILD"
+	DefaultIndexAlias        = "private_interview_memory_current"
+	DefaultPollInterval      = 2 * time.Second
+	DefaultLeaseDuration     = 30 * time.Second
+	DefaultMaxPerPoll        = 10
+	MaxErrorMessage          = 512
 )
 
 var (
@@ -41,10 +43,13 @@ type OutboxStore interface {
 
 type MemoryEventSource interface {
 	GetMemoryEvent(ownerID, eventID uint64) (model.MemoryEvent, error)
+	ListMemoryHistory(ownerID uint64) ([]memory.MemoryEvent, []memory.CorrectionEvent, error)
+	GetMemoryCorrection(ownerID, correctionID uint64) (memory.CorrectionEvent, error)
 }
 
 type IndexSink interface {
 	Bulk(ctx context.Context, indexAlias, body string, expectedItems int) error
+	DeleteByQuery(ctx context.Context, indexAlias, body string) error
 }
 
 type Config struct {
@@ -159,39 +164,146 @@ func (w *Worker) processItem(ctx context.Context, item *model.TransactionalOutbo
 		return errors.New("leased memory outbox item has invalid identity")
 	}
 	now := w.now().UTC()
-	if item.OperationType != IndexUpsertOperation {
+	var err error
+	switch item.OperationType {
+	case IndexUpsertOperation:
+		err = w.processUpsert(ctx, item)
+	case IndexInvalidateOperation:
+		err = w.processInvalidate(ctx, item)
+	case OwnerRebuildOperation:
+		err = w.processRebuild(ctx, item)
+	default:
 		return w.fail(item, now, "unsupported_operation", fmt.Sprintf("%s: %s", ErrUnsupportedOperation, item.OperationType))
 	}
-	if item.EventID == nil || *item.EventID == 0 {
-		return w.fail(item, now, "event_missing", "INDEX_UPSERT requires event_id")
-	}
-	event, err := w.eventSource.GetMemoryEvent(item.OwnerID, *item.EventID)
 	if err != nil {
-		return w.fail(item, now, "event_load_failed", err.Error())
-	}
-	if event.OwnerID != item.OwnerID || event.ID != *item.EventID {
-		return w.fail(item, now, "owner_mismatch", "leased outbox and memory event scope do not match")
-	}
-	facts, err := FactsFromEvent(event)
-	if err != nil {
-		return w.fail(item, now, "event_payload_invalid", err.Error())
-	}
-	if len(facts) > 0 {
-		body, err := BuildBulkBody(w.indexAlias, facts)
-		if err != nil {
-			return w.fail(item, now, "bulk_payload_invalid", err.Error())
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if err := w.sink.Bulk(ctx, w.indexAlias, body, len(facts)); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return w.fail(item, now, "elasticsearch_bulk_failed", err.Error())
+		errorType := errorTypeForOperation(item.OperationType, err)
+		var typed *deliveryError
+		if errors.As(err, &typed) {
+			errorType = typed.errorType
 		}
+		return w.fail(item, now, errorType, err.Error())
 	}
 	if err := w.store.CompleteMemoryOutbox(item.OwnerID, item.ID, *item.LeaseToken, now); err != nil {
 		return fmt.Errorf("complete memory outbox %d: %w", item.ID, err)
 	}
 	return nil
+}
+
+func (w *Worker) processUpsert(ctx context.Context, item *model.TransactionalOutbox) error {
+	if item.AggregateType != "memory_event" || item.EventID == nil || *item.EventID == 0 {
+		return deliveryFailure("event_missing", errors.New("INDEX_UPSERT requires memory_event aggregate and event_id"))
+	}
+	event, err := w.eventSource.GetMemoryEvent(item.OwnerID, *item.EventID)
+	if err != nil {
+		return deliveryFailure("event_load_failed", fmt.Errorf("load event: %w", err))
+	}
+	if event.OwnerID != item.OwnerID || event.ID != *item.EventID {
+		return deliveryFailure("owner_mismatch", errors.New("leased outbox and memory event scope do not match"))
+	}
+	facts, err := FactsFromEvent(event)
+	if err != nil {
+		return deliveryFailure("event_payload_invalid", fmt.Errorf("event payload invalid: %w", err))
+	}
+	return w.bulkFacts(ctx, facts)
+}
+
+func (w *Worker) processInvalidate(ctx context.Context, item *model.TransactionalOutbox) error {
+	if item.AggregateType != "memory_correction_event" || item.AggregateID == 0 {
+		return deliveryFailure("correction_missing", errors.New("INDEX_INVALIDATE requires memory_correction_event aggregate"))
+	}
+	correction, err := w.eventSource.GetMemoryCorrection(item.OwnerID, item.AggregateID)
+	if err != nil {
+		return deliveryFailure("correction_load_failed", fmt.Errorf("load correction: %w", err))
+	}
+	if correction.OwnerID != item.OwnerID || correction.CorrectionEventID != item.AggregateID {
+		return deliveryFailure("owner_mismatch", errors.New("leased outbox and memory correction scope do not match"))
+	}
+	body, err := BuildCorrectionInvalidateBody(item.OwnerID, correction)
+	if err != nil {
+		return deliveryFailure("correction_payload_invalid", fmt.Errorf("invalidation payload invalid: %w", err))
+	}
+	if err := w.sink.DeleteByQuery(ctx, w.indexAlias, body); err != nil {
+		return deliveryFailure("elasticsearch_invalidate_failed", fmt.Errorf("elasticsearch delete by query failed: %w", err))
+	}
+	return nil
+}
+
+func (w *Worker) processRebuild(ctx context.Context, item *model.TransactionalOutbox) error {
+	if item.AggregateType != "memory_correction_event" || item.AggregateID == 0 {
+		return deliveryFailure("correction_missing", errors.New("OWNER_REBUILD requires memory_correction_event aggregate"))
+	}
+	correction, err := w.eventSource.GetMemoryCorrection(item.OwnerID, item.AggregateID)
+	if err != nil {
+		return deliveryFailure("correction_load_failed", fmt.Errorf("load correction: %w", err))
+	}
+	if correction.OwnerID != item.OwnerID || correction.CorrectionEventID != item.AggregateID {
+		return deliveryFailure("owner_mismatch", errors.New("leased outbox and memory correction scope do not match"))
+	}
+	events, corrections, err := w.eventSource.ListMemoryHistory(item.OwnerID)
+	if err != nil {
+		return deliveryFailure("history_load_failed", fmt.Errorf("load owner memory history: %w", err))
+	}
+	for _, event := range events {
+		if event.OwnerID != item.OwnerID {
+			return deliveryFailure("owner_mismatch", errors.New("memory history contains an event outside owner scope"))
+		}
+	}
+	for _, value := range corrections {
+		if value.OwnerID != item.OwnerID {
+			return deliveryFailure("owner_mismatch", errors.New("memory history contains a correction outside owner scope"))
+		}
+	}
+	facts, err := FactsFromHistory(events, corrections)
+	if err != nil {
+		return deliveryFailure("rebuild_payload_invalid", fmt.Errorf("rebuild facts invalid: %w", err))
+	}
+	deleteBody, err := BuildOwnerDeleteBody(item.OwnerID)
+	if err != nil {
+		return deliveryFailure("rebuild_payload_invalid", fmt.Errorf("rebuild delete payload invalid: %w", err))
+	}
+	if err := w.sink.DeleteByQuery(ctx, w.indexAlias, deleteBody); err != nil {
+		return deliveryFailure("elasticsearch_rebuild_failed", fmt.Errorf("elasticsearch owner delete failed: %w", err))
+	}
+	return w.bulkFacts(ctx, facts)
+}
+
+func (w *Worker) bulkFacts(ctx context.Context, facts []MemoryFact) error {
+	if len(facts) == 0 {
+		return nil
+	}
+	body, err := BuildBulkBody(w.indexAlias, facts)
+	if err != nil {
+		return deliveryFailure("bulk_payload_invalid", fmt.Errorf("bulk payload invalid: %w", err))
+	}
+	if err := w.sink.Bulk(ctx, w.indexAlias, body, len(facts)); err != nil {
+		return deliveryFailure("elasticsearch_bulk_failed", fmt.Errorf("elasticsearch bulk failed: %w", err))
+	}
+	return nil
+}
+
+func errorTypeForOperation(operation string, err error) string {
+	if operation == IndexInvalidateOperation {
+		return "elasticsearch_invalidate_failed"
+	}
+	if operation == OwnerRebuildOperation {
+		return "elasticsearch_rebuild_failed"
+	}
+	return "memory_delivery_failed"
+}
+
+type deliveryError struct {
+	errorType string
+	err       error
+}
+
+func (e *deliveryError) Error() string { return e.err.Error() }
+func (e *deliveryError) Unwrap() error { return e.err }
+
+func deliveryFailure(errorType string, err error) error {
+	return &deliveryError{errorType: errorType, err: err}
 }
 
 func (w *Worker) fail(item *model.TransactionalOutbox, now time.Time, errorType, message string) error {
@@ -241,8 +353,47 @@ func FactsFromEvent(event model.MemoryEvent) ([]MemoryFact, error) {
 		}
 		return nil, fmt.Errorf("decode trailing event payload: %w", err)
 	}
-	facts := make([]MemoryFact, 0, len(payload.NormalizedCandidates))
-	for index, candidate := range payload.NormalizedCandidates {
+	return factsFromCandidates(event.OwnerID, event.ID, event.CreatedAt, event.EventStatus, payload.NormalizedCandidates)
+}
+
+// FactsFromHistory derives only the current retrievable facts after replaying
+// the immutable owner history. The result is safe to rebuild into ES because
+// invalid, archived, merged, superseded, and invalidated facts are filtered.
+func FactsFromHistory(events []memory.MemoryEvent, corrections []memory.CorrectionEvent) ([]MemoryFact, error) {
+	replay := memory.Replay(events, corrections)
+	facts := make([]MemoryFact, 0)
+	for _, event := range events {
+		eventStatus := replay.EventStatus[event.EventID]
+		if eventStatus != "effective" || event.EventType == memory.EventReviewDelete || event.Noop {
+			continue
+		}
+		current, err := factsFromCandidates(event.OwnerID, event.EventID, event.CreatedAt, eventStatus, event.Candidates)
+		if err != nil {
+			return nil, err
+		}
+		for index := range current {
+			candidate := event.Candidates[current[index].FactIndex]
+			status, err := replayFactStatus(candidate, replay.Projection)
+			if err != nil {
+				return nil, err
+			}
+			current[index].Status = status
+		}
+		for _, fact := range current {
+			if fact.Status == memory.StatusActive || fact.Status == memory.StatusImproved || fact.Status == memory.StatusRegressed {
+				facts = append(facts, fact)
+			}
+		}
+	}
+	return facts, nil
+}
+
+func factsFromCandidates(ownerID, eventID uint64, createdAt time.Time, eventStatus string, candidates []memory.Candidate) ([]MemoryFact, error) {
+	if ownerID == 0 || eventID == 0 || createdAt.IsZero() || !validEventStatus(eventStatus) {
+		return nil, errors.New("memory event identity or created_at is invalid")
+	}
+	facts := make([]MemoryFact, 0, len(candidates))
+	for index, candidate := range candidates {
 		if candidate.Operation == memory.OperationNoop {
 			continue
 		}
@@ -266,13 +417,32 @@ func FactsFromEvent(event model.MemoryEvent) ([]MemoryFact, error) {
 		}
 		content := strings.TrimSpace(strings.Trim(strings.Join([]string{title, candidate.Observation}, ": "), ": "))
 		facts = append(facts, MemoryFact{
-			OwnerID: event.OwnerID, EventID: event.ID, FactIndex: index, SubjectType: candidate.SubjectType,
+			OwnerID: ownerID, EventID: eventID, FactIndex: index, SubjectType: candidate.SubjectType,
 			CanonicalFingerprint: canonical, Aliases: append([]string(nil), candidate.Aliases...), TopicKey: candidate.TopicKey,
-			Title: title, Observation: candidate.Observation, Status: status, EventStatus: event.EventStatus,
-			CreatedAt: event.CreatedAt.UTC(), Content: content,
+			Title: title, Observation: candidate.Observation, Status: status, EventStatus: eventStatus,
+			CreatedAt: createdAt.UTC(), Content: content,
 		})
 	}
 	return facts, nil
+}
+
+func replayFactStatus(candidate memory.Candidate, projection memory.Projection) (string, error) {
+	if candidate.SubjectType == memory.SubjectTopic {
+		topic, ok := projection.Topics[candidate.TopicKey]
+		if !ok || !validFactStatus(topic.Status) {
+			return "", fmt.Errorf("replayed topic %q is missing or invalid", candidate.TopicKey)
+		}
+		return topic.Status, nil
+	}
+	canonical := candidate.CanonicalFingerprint
+	if matched, ok := memory.MatchFinding(candidate, projection.Findings); ok {
+		canonical = matched
+	}
+	finding, ok := projection.Findings[canonical]
+	if !ok || !validFactStatus(finding.Status) {
+		return "", fmt.Errorf("replayed finding %q is missing or invalid", canonical)
+	}
+	return finding.Status, nil
 }
 
 func validCandidate(candidate memory.Candidate) bool {
