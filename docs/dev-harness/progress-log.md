@@ -1,5 +1,39 @@
 # 研发 Harness 进度日志
 
+## 2026-07-23（跨复盘长期记忆 Phase 3 Day 4：Correction Outbox → 私有 ES）
+
+### 今日完成
+
+- 用户确认本 Day Gate C：理解 MySQL 不可变 correction event、outbox 租约/retry/dead-letter，以及 Elasticsearch delete-by-query 和 bulk 重建边界。
+- 完成并提交设计文档 `docs/superpowers/specs/2026-07-23-memory-correction-outbox-worker-design.md`，明确 `MARK_INVALID` / `ARCHIVE` / `MERGE` 使用 `INDEX_INVALIDATE`，`RESTORE` 使用 `OWNER_REBUILD`。
+- 扩展 Go `backend/internal/memoryworker`：支持三种 operation、owner-scoped correction/history source、delete-by-query HTTP sink、重放后的当前 fact 过滤和稳定文档 ID；MySQL 仍是真源，worker 不写 MySQL 投影。
+- repository correction 事务改为按 correction 类型创建 `INDEX_INVALIDATE` 或 `OWNER_REBUILD` outbox；未修改冻结 API、schema、migration 或前端。
+
+### 验收结果
+
+- 实现分支提交：`9a895c7 feat: support memory correction outbox delivery`；主分支合并提交：`19b3662 feat: merge memory correction outbox delivery`。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./...`：通过。
+- `git diff --check`：通过。
+- 真实 MySQL/ES：`INDEX_UPSERT` outbox `id=2` 变为 `sent`，写入 `memory:1:910001:0`；`INDEX_INVALIDATE` outbox `id=3` 变为 `sent`，目标文档查询为 0；`OWNER_REBUILD` outbox `id=4` 变为 `sent`，同一稳定文档恢复。
+- 真实 ES 故障负例：outbox `id=5` 在不可用端口下进入 `retry`，`attempts=3`，错误类型为 `elasticsearch_bulk_failed`；测试事件、correction、outbox 和 ES 文档已清理，残留计数均为 0。
+
+### Gate 状态
+
+- [x] Phase 3 Day 4 Gate E：`INDEX_INVALIDATE` / `OWNER_REBUILD` dispatch、owner 隔离、重放状态过滤、ES response error、retry 和稳定 ID 单元测试完成。
+- [x] Phase 3 Day 4 Gate E：真实 MySQL → worker → ES 的 upsert、定向失效、restore 重建在线闭环完成。
+- [x] Phase 3 Day 4 Gate E：真实 ES 不可用时 outbox retry 在线负例完成。
+- [ ] 下一次复盘 Retrieve 的 MySQL fallback 编排和多 owner 线上检索仍待后续闭环。
+
+### 产出物检查
+
+- 文件变更：`docs/superpowers/specs/2026-07-23-memory-correction-outbox-worker-design.md`、`backend/internal/memoryworker/worker.go`、`backend/internal/memoryworker/bulk.go`、`backend/internal/memoryworker/worker_test.go`、`backend/internal/memoryworker/bulk_test.go`、`backend/internal/repository/memory_query.go`、`backend/internal/repository/memory_persistence_test.go`、`docs/dev-harness/progress-log.md`、`docs/dev-harness/pitfalls.md`。没有删除文件。
+- 本闭环完成 correction 派生索引投递与恢复；没有宣称 Retrieve fallback、前端画像页面或 schema/API 变更完成。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进下一次复盘的 MySQL fallback / Retrieve 编排小闭环。
+
 ## 2026-07-23（跨复盘长期记忆 Phase 3 Day 3：Outbox → 私有 ES Worker）
 
 ### 今日完成

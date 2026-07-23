@@ -1,5 +1,25 @@
 # 研发 Harness 踩坑记录
 
+## OWNER_REBUILD 必须先校验历史再清理 ES
+
+### 场景
+
+Correction 的 `OWNER_REBUILD` 需要删除一个 owner 的 ES 派生文档，再按 MySQL events + corrections 重建。如果先执行 `delete_by_query`，之后 MySQL 历史 payload 解码或 replay 失败，会让当前 owner 在 retry 等待期间失去可检索副本。
+
+### 原因
+
+ES 是可重建副本，但删除和重建不是同一个 Elasticsearch 原子操作；source validation 失败属于源数据问题，不应先破坏当前可用索引。
+
+### 解决方案
+
+- 先按 owner 读取并校验全部 events/corrections，使用现有 `memory.Replay` 生成并过滤当前 facts。
+- source validation 通过后再执行 owner-scoped `delete_by_query`，最后 bulk upsert 稳定文档 ID。
+- delete 成功但 bulk 失败仍进入 outbox retry；MySQL 真源不受影响，下一次 retry 可以完整恢复。
+
+### 下次如何避免
+
+任何全量索引重建都按“读取 → 校验 → 生成 payload → 删除旧副本 → 写入新副本”顺序实现，并测试 source 错误时不会发出 delete 请求。
+
 ## subagent worktree 已创建但未进入编辑阶段
 
 ### 场景
