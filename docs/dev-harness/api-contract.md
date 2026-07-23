@@ -2298,6 +2298,53 @@ owner_id + review_id + normalized_input_hash + memory_schema_version
 - Worker 使用指数退避；同一 outbox 记录最多 20 次自动尝试，超过后为 dead_letter，人工/运维重试只能重新调度原记录，不创建第二个事件。ES 写入按 memory:<owner_id>:<event_id>:<fact_index> 幂等。
 - 错误码：40100 / 40300 / 40001 / 50000。outbox 为 retry 或 dead_letter 不表示复盘失败；客户端应显示“记忆检索派生层待补偿”，当前 MySQL 画像仍为准。
 
+### 6.1 内部历史 Retrieve 与 MySQL fallback
+
+#### POST /api/internal/learning/memory/retrieve
+
+- 作用：供 Agent 的私有历史 Retrieve 在 Elasticsearch 明确不可用时读取 MySQL 真源；该接口只服务内部编排，不对浏览器或公开 Chat 开放。
+- 认证：必须携带 `X-Internal-Service-Token`，服务端与 Agent 使用配置项 `AGENT_INTERNAL_SERVICE_TOKEN` 比对；缺失或不匹配返回 HTTP 401。请求体中的 `ownerId` 只允许由已认证的内部调用方传入，不能作为公开 API 的 owner 越权入口。
+- 请求 Body：
+
+~~~json
+{
+  "ownerId": 1,
+  "query": "幂等失败边界",
+  "topK": 5
+}
+~~~
+
+- 字段约束：`ownerId` 为正整数；`query` 去除首尾空白后不能为空且最多 500 个字符；`topK` 可选，默认 5，范围 1-50。该 fallback 只做 lexical 检索，不接受 query embedding。
+- 成功响应 data：
+
+~~~json
+{
+  "status": "hit",
+  "source": "mysql_fallback",
+  "reason": null,
+  "hits": [{
+    "documentId": "memory:1:801:0",
+    "ownerId": 1,
+    "eventId": 801,
+    "factIndex": 0,
+    "subjectType": "finding",
+    "canonicalFingerprint": "idempotency-failure-boundary",
+    "topicKey": "go-concurrency",
+    "title": "幂等失败边界仍不完整",
+    "observation": "没有说明失败后的恢复方案",
+    "status": "active",
+    "createdAt": "2026-07-22T08:00:00Z",
+    "score": 12.5
+  }]
+}
+~~~
+
+- `status` 只能是 `hit`、`no_match`、`unavailable`；合法无命中必须返回 `no_match` 与空数组，不得用 `unavailable` 表示无命中。
+- Go 必须按 owner 读取完整 memory event/correction history，并复用 `memoryworker.FactsFromHistory`；只能返回 `active`、`improved`、`regressed` facts。不得直接把 archived、invalid、merged、superseded 或 invalidated 事实返回给 Agent。
+- lexical 排序优先 exact canonical fingerprint/alias，其次 title/topic/observation/content 的 query 命中；同分按 `createdAt DESC`、`eventId DESC`、`factIndex ASC`。`score` 仅用于当前响应排序，不是可写画像分数。
+- MySQL、历史 payload、重放或响应构造失败返回 `status=unavailable`、`source=mysql_fallback`，不查询公开索引、不写 projection/outbox。内部 HTTP 可返回 503，Agent 必须将其归一为 `unavailable + fallback_required=true`。
+- 内部接口错误只记录 traceId、owner 内部诊断标识、错误类型和计数；不得记录问答、简历、Notion 正文、prompt 或完整模型响应。
+
 ### 7. 统一错误与 owner 隔离规则
 
 - 40001：请求字段、枚举、长度、范围、证据 allowlist 或分页参数不合法；不得部分写入。
