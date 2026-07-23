@@ -1,5 +1,45 @@
 # 研发 Harness 进度日志
 
+## 2026-07-23（跨复盘长期记忆 Phase 3 Day 2：画像查询、修正与私有 Retrieve）
+
+### 今日完成
+
+- 用户确认 Phase 3 Day 2 Gate C：理解画像修正追加事件、MySQL 真源与 ES 派生副本、Outbox 可靠待办和下一次复盘历史 Retrieve 的边界。
+- 将跨复盘长期记忆 API/schema 草案状态冻结为已冻结，保留原有字段、枚举、幂等、owner 隔离和重放语义。
+- 在 Go 中新增 owner-scoped 画像、memory event、correction event 和 transactional outbox 查询接口；新增 MARK_INVALID / ARCHIVE / MERGE / RESTORE 修正事务，修正事件与投影重放在同一事务内提交，并使用 OWNER_REBUILD outbox。
+- 在 Python Agent 中新增独立 `private_interview_memory_v1` / `private_interview_memory_current` mapping、稳定 memory 文档 ID、bulk upsert/invalidate、owner/status 过滤、精确/BM25/kNN RRF 请求体和 fail-closed Retrieve boundary。
+- 两轮 subagent 均未进入编辑阶段，主线程保留隔离 worktree，完成相同范围的分支实现、测试和合并；未把无产出的 subagent 状态误记为代码产出。
+
+### 当前边界
+
+- 本 Day 完成的是离线数据/API/索引边界，不做真实 MySQL correction curl、真实 Elasticsearch 写入、Outbox 进程化 Worker、三次复盘在线 Retrieve 联调或后台画像页面。
+- Python Retrieve 返回 `unavailable + fallback_required`，MySQL fallback 由后续 Go/分析编排接入；不回退公开索引。
+- Outbox 已完成状态查询和 lease/complete/retry/dead-letter 状态转换，尚未接入真实 ES consumer。
+
+### 验收结果
+
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./internal/handler ./internal/repository ./internal/memory`：通过。
+- `agent-service/.venv/bin/python -m unittest discover -s tests -p 'test*.py'`：133/133 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Phase 3 Day 2 Gate E：画像查询/修正路由、owner 隔离、修正幂等/冲突、projection replay 和 Outbox 状态转换完成离线测试。
+- [x] Phase 3 Day 2 Gate E：私有 ES mapping、稳定文档 ID、失效过滤、RRF 请求体、owner 隔离和 fail-closed 测试完成。
+- [ ] Phase 3 Day 2 Gate E：真实 MySQL、ES、Worker 和下一次复盘在线闭环待后续验收。
+
+### 产出物检查
+
+- 文件变更：`backend/internal/handler/memory.go`、`backend/internal/repository/memory_query.go`、`backend/internal/handler/response.go`、`backend/internal/response/response.go`、`backend/internal/router/router.go`、`agent-service/app/services/interview_memory_index.py`、`agent-service/tests/test_interview_memory_index.py`、`docs/dev-harness/api-contract.md`、`docs/dev-harness/schema.md`、`docs/dev-harness/progress-log.md`、`docs/dev-harness/pitfalls.md`。没有删除文件。
+- 分支提交：Go `0ec9068`、Python `7328ecc`；主分支合并提交 `1ac448d`、`c4489e8`。
+- 本闭环 Gate：Day 2 离线代码与测试项完成；真实运行时项未宣称完成。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进真实 MySQL/ES/Worker 联调；当前主线程暂停，不直接进入下一个 Day。
+
 ## 2026-07-23（Notion 标题感知章节切分设计）
 
 ### 今日完成
