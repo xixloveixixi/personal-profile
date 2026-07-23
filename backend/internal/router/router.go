@@ -140,6 +140,10 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	interviewReviewHandler := handler.NewInterviewReviewHandler(interviewReviewRepo, interviewReviewQuestionRepo, interviewReviewActionRepo, interviewReviewRunRepo)
 	memoryRepo := repository.NewMemoryPersistenceRepo(db)
 	memoryHandler := handler.NewMemoryHandler(memoryRepo)
+	memoryRetrieveHandler, err := handler.NewMemoryRetrieveHandler(memoryRepo)
+	if err != nil {
+		panic(err)
+	}
 
 	privateGroup := api.Group("/private")
 	privateGroup.Use(middleware.Auth(), middleware.RequireOwnerRole())
@@ -206,4 +210,8 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.GET("/learning/memory/corrections", memoryHandler.ListCorrections)
 	privateGroup.POST("/learning/memory/corrections", memoryHandler.CreateCorrection)
 	privateGroup.GET("/learning/memory/outbox", memoryHandler.ListOutbox)
+
+	internalGroup := api.Group("/internal")
+	internalGroup.Use(middleware.InternalServiceToken())
+	internalGroup.POST("/learning/memory/retrieve", memoryRetrieveHandler.Retrieve)
 }
