@@ -127,6 +127,34 @@ type MemoryOutboxPage struct {
 	Total    int64
 }
 
+// ListReadyMemoryOutboxOwners returns owner scopes that have work available
+// for a worker, including leases that another worker stopped holding.
+func (r *MemoryPersistenceRepo) ListReadyMemoryOutboxOwners(now time.Time) ([]uint64, error) {
+	now = now.UTC()
+	var owners []uint64
+	err := r.db.Model(&model.TransactionalOutbox{}).
+		Where("owner_id > 0 AND ((status IN ? AND (next_retry_at IS NULL OR next_retry_at <= ?)) OR (status = ? AND lease_expires_at < ?))", []string{"pending", "retry"}, now, "leased", now).
+		Distinct("owner_id").Order("owner_id ASC").Pluck("owner_id", &owners).Error
+	return owners, err
+}
+
+// GetMemoryEvent loads an immutable event inside the requested owner scope.
+// The owner predicate is part of the query so a queue item can never cross
+// tenant boundaries through an event ID alone.
+func (r *MemoryPersistenceRepo) GetMemoryEvent(ownerID, eventID uint64) (model.MemoryEvent, error) {
+	if ownerID == 0 || eventID == 0 {
+		return model.MemoryEvent{}, ErrMemoryInvalidInput
+	}
+	var row model.MemoryEvent
+	if err := r.db.Where("owner_id = ? AND id = ?", ownerID, eventID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.MemoryEvent{}, ErrNotFound
+		}
+		return model.MemoryEvent{}, err
+	}
+	return row, nil
+}
+
 type MemoryCorrectionCommand struct {
 	CorrectionType         string
 	TargetType             string
