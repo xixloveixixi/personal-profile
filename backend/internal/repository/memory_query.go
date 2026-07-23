@@ -155,6 +155,30 @@ func (r *MemoryPersistenceRepo) GetMemoryEvent(ownerID, eventID uint64) (model.M
 	return row, nil
 }
 
+// ListMemoryHistory returns the owner-scoped domain history used by derived
+// index rebuilds. The memory engine remains the only replay implementation.
+func (r *MemoryPersistenceRepo) ListMemoryHistory(ownerID uint64) ([]memory.MemoryEvent, []memory.CorrectionEvent, error) {
+	if ownerID == 0 {
+		return nil, nil, ErrMemoryInvalidInput
+	}
+	return loadMemoryHistory(r.db, ownerID)
+}
+
+// GetMemoryCorrection loads one immutable correction with an owner predicate.
+func (r *MemoryPersistenceRepo) GetMemoryCorrection(ownerID, correctionID uint64) (memory.CorrectionEvent, error) {
+	if ownerID == 0 || correctionID == 0 {
+		return memory.CorrectionEvent{}, ErrMemoryInvalidInput
+	}
+	var row model.MemoryCorrectionEvent
+	if err := r.db.Where("owner_id = ? AND id = ?", ownerID, correctionID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return memory.CorrectionEvent{}, ErrNotFound
+		}
+		return memory.CorrectionEvent{}, err
+	}
+	return memoryCorrectionDomain(row), nil
+}
+
 type MemoryCorrectionCommand struct {
 	CorrectionType         string
 	TargetType             string
@@ -444,7 +468,8 @@ func (r *MemoryPersistenceRepo) CreateMemoryCorrection(ownerID uint64, command M
 			}
 		}
 		now := time.Now().UTC()
-		if err := tx.Create(&model.TransactionalOutbox{OwnerID: ownerID, AggregateType: "memory_correction_event", AggregateID: row.ID, OperationType: "OWNER_REBUILD", Status: "pending", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		operationType := correctionOutboxOperation(command.CorrectionType)
+		if err := tx.Create(&model.TransactionalOutbox{OwnerID: ownerID, AggregateType: "memory_correction_event", AggregateID: row.ID, OperationType: operationType, Status: "pending", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 			return err
 		}
 		result = MemoryCorrectionResult{CorrectionEventID: row.ID, OwnerSequence: row.OwnerSequence, CorrectionType: row.CorrectionType, ProjectionVersion: row.OwnerSequence, Replayed: true}
@@ -547,16 +572,20 @@ func loadMemoryHistory(db *gorm.DB, ownerID uint64) ([]memory.MemoryEvent, []mem
 	}
 	corrections := make([]memory.CorrectionEvent, 0, len(correctionRows))
 	for _, row := range correctionRows {
-		correction := memory.CorrectionEvent{CorrectionEventID: row.ID, OwnerID: row.OwnerID, OwnerSequence: row.OwnerSequence, CorrectionType: row.CorrectionType, TargetType: row.TargetType, TargetKey: row.TargetKey, Reason: row.Reason}
-		if row.MergeTargetFingerprint != nil {
-			correction.MergeTargetFingerprint = *row.MergeTargetFingerprint
-		}
-		if row.ReversalOfCorrectionID != nil {
-			correction.ReversalOfCorrectionID = *row.ReversalOfCorrectionID
-		}
-		corrections = append(corrections, correction)
+		corrections = append(corrections, memoryCorrectionDomain(row))
 	}
 	return events, corrections, nil
+}
+
+func memoryCorrectionDomain(row model.MemoryCorrectionEvent) memory.CorrectionEvent {
+	correction := memory.CorrectionEvent{CorrectionEventID: row.ID, OwnerID: row.OwnerID, OwnerSequence: row.OwnerSequence, CorrectionType: row.CorrectionType, TargetType: row.TargetType, TargetKey: row.TargetKey, Reason: row.Reason}
+	if row.MergeTargetFingerprint != nil {
+		correction.MergeTargetFingerprint = *row.MergeTargetFingerprint
+	}
+	if row.ReversalOfCorrectionID != nil {
+		correction.ReversalOfCorrectionID = *row.ReversalOfCorrectionID
+	}
+	return correction
 }
 
 func ownerMemorySequence(db *gorm.DB, ownerID uint64) (uint64, error) {
@@ -583,6 +612,13 @@ func validMemoryIdempotencyKey(value string) bool {
 		}
 	}
 	return true
+}
+
+func correctionOutboxOperation(correctionType string) string {
+	if correctionType == memory.CorrectionMarkInvalid || correctionType == memory.CorrectionArchive || correctionType == memory.CorrectionMerge {
+		return "INDEX_INVALIDATE"
+	}
+	return "OWNER_REBUILD"
 }
 
 func minInt(left, right int) int {
