@@ -1,5 +1,43 @@
 # 研发 Harness 进度日志
 
+## 2026-07-23（跨复盘长期记忆 Phase 3 Day 3：Outbox → 私有 ES Worker）
+
+### 今日完成
+
+- 用户确认本 Day Gate C：理解 Go worker 的 context/goroutine/ticker/优雅退出与接口注入、Elasticsearch Bulk NDJSON 的全量 item 成功语义、MySQL outbox lease token/owner 隔离/retry/dead-letter。
+- 完成并提交设计文档 `docs/superpowers/specs/2026-07-23-memory-outbox-worker-design.md`，冻结本闭环只处理 `INDEX_UPSERT`；`OWNER_REBUILD`、`INDEX_INVALIDATE`、Retrieve 注入和前端页面留到后续闭环。
+- 新增 Go `backend/internal/memoryworker`：owner-scoped lease、稳定文档 ID、候选 payload 校验、NDJSON bulk、HTTP ES sink、context 取消和错误状态转移；新增独立命令 `backend/cmd/memory-outbox-worker`。
+- 在 repository 增加 ready owner 查询和 owner + event ID 双条件事件读取，保持 handler/router/API/schema 不变。
+
+### 当前边界
+
+- 本 Day 没有实现 correction rebuild、ES invalidation、下一次复盘 Retrieve fallback、后台画像页面或无关前端改造。
+- 本机真实验收使用唯一 `codex-online-worker` 测试事件；验证完成后删除了测试事件、outbox 行和 ES 文档，正式 migration、索引和 alias 保留。
+
+### 验收结果
+
+- 隔离分支提交：`14a0785 feat: add memory outbox Elasticsearch worker`；主分支合并提交：`31a5068 feat: merge memory outbox Elasticsearch worker`。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过。
+- `GOCACHE=/tmp/personal-profile-go-cache go vet ./...`：通过。
+- `git diff --check`：通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- 真实 MySQL/ES：执行已冻结 `0012_cross_review_memory.sql`；ES `private_interview_memory_v1` 与 alias `private_interview_memory_current` 健康；worker 将 outbox `id=1` 从 `pending` 变为 `sent`，写入并查询到 `memory:1:1:0`；验收后清理计数均为 0。
+
+### Gate 状态
+
+- [x] Phase 3 Day 3 Gate E：worker、owner 隔离、稳定 ID、bulk item error、retry/dead-letter 委托和 unsupported operation 离线测试完成。
+- [x] Phase 3 Day 3 Gate E：真实 MySQL → outbox → Elasticsearch `INDEX_UPSERT` 在线闭环完成。
+- [ ] Phase 3 Day 3 Gate E：真实 ES 故障重试、correction rebuild/invalidate、下一次复盘 Retrieve 在线联调待后续闭环。
+
+### 产出物检查
+
+- 文件变更：`backend/cmd/memory-outbox-worker/main.go`、`backend/internal/memoryworker/worker.go`、`backend/internal/memoryworker/bulk.go`、`backend/internal/memoryworker/worker_test.go`、`backend/internal/memoryworker/bulk_test.go`、`backend/internal/repository/memory_query.go`、`docs/superpowers/specs/2026-07-23-memory-outbox-worker-design.md`、`docs/dev-harness/progress-log.md`、`docs/dev-harness/pitfalls.md`。没有删除文件。
+- 本闭环完成一个可运行、可重试、可验证的 `INDEX_UPSERT` worker；没有宣称 correction 或 Retrieve 已完成。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进 `OWNER_REBUILD` / `INDEX_INVALIDATE` correction outbox 与 MySQL fallback 的下一个小闭环。
+
 ## 2026-07-23（跨复盘长期记忆 Phase 3 Day 2：画像查询、修正与私有 Retrieve）
 
 ### 今日完成
