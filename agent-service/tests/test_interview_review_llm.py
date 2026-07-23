@@ -79,6 +79,32 @@ def payload(score=7, citation_keys=None):
     }
 
 
+def memory_candidate_payload():
+    raw = payload()
+    raw["memoryCandidates"] = [{
+        "candidateId": "candidate-idempotency",
+        "operation": "IMPROVE",
+        "subjectType": "topic_mastery",
+        "topicKey": "distributed-idempotency",
+        "topicLabel": "分布式幂等",
+        "canonicalFingerprint": "",
+        "title": "分布式幂等掌握度变化",
+        "observation": "当前回答提到业务唯一键，但没有展开失败补偿。",
+        "aliases": ["幂等"],
+        "masteryDelta": 1.25,
+        "confidence": 0.72,
+        "severity": "none",
+        "evidence": [{
+            "questionId": 501,
+            "citationKey": "answer:question:501",
+            "evidenceType": "answer",
+            "quote": "通过唯一键和失败补偿处理。",
+        }],
+        "sourceReviewId": 41,
+    }]
+    return raw
+
+
 def legacy_payload():
     return {
         "report": {
@@ -197,6 +223,30 @@ class InterviewReviewLLMTests(unittest.TestCase):
         result = llm.analyze(make_context())
         self.assertIsInstance(result, InterviewLLMReviewPayload)
         self.assertEqual(result.questions[0].analysis.score, 7)
+
+    def test_memory_candidates_are_parsed_and_scoped_to_current_citations(self):
+        result = DeepSeekInterviewReviewLLM(
+            FakeLLM([json.dumps(memory_candidate_payload(), ensure_ascii=False)])
+        ).analyze(make_context())
+        self.assertEqual(len(result.memory_candidates), 1)
+        candidate = result.memory_candidates[0]
+        self.assertEqual(candidate.topic_key, "distributed-idempotency")
+        self.assertEqual(candidate.evidence[0].citation_key, "answer:question:501")
+
+    def test_memory_candidates_default_to_empty_for_legacy_fixture(self):
+        result = DeepSeekInterviewReviewLLM(FakeLLM([json.dumps(payload(), ensure_ascii=False)])).analyze(make_context())
+        self.assertEqual(result.memory_candidates, [])
+
+    def test_memory_candidate_cross_question_citation_is_repaired_once(self):
+        first = memory_candidate_payload()
+        first["memoryCandidates"][0]["evidence"][0]["citationKey"] = "notion:other:0"
+        fake = FakeLLM([
+            json.dumps(first, ensure_ascii=False),
+            json.dumps(payload(), ensure_ascii=False),
+        ])
+        result = DeepSeekInterviewReviewLLM(fake).analyze(make_context())
+        self.assertEqual(result.memory_candidates, [])
+        self.assertEqual(len(fake.prompts), 2)
 
     def test_json_fence_is_supported(self):
         content = "\x60\x60\x60json\n" + json.dumps(payload(), ensure_ascii=False) + "\n\x60\x60\x60"
