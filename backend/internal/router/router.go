@@ -138,6 +138,8 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	interviewReviewActionRepo := repository.NewInterviewReviewActionRepo(db)
 	interviewReviewRunRepo := repository.NewInterviewReviewRunRepo(db)
 	interviewReviewHandler := handler.NewInterviewReviewHandler(interviewReviewRepo, interviewReviewQuestionRepo, interviewReviewActionRepo, interviewReviewRunRepo)
+	memoryRepo := repository.NewMemoryPersistenceRepo(db)
+	memoryHandler := handler.NewMemoryHandler(memoryRepo)
 
 	privateGroup := api.Group("/private")
 	privateGroup.Use(middleware.Auth(), middleware.RequireOwnerRole())
@@ -199,4 +201,9 @@ func Setup(r *gin.Engine, db *gorm.DB) {
 	privateGroup.POST("/learning/interview-reviews/:id/actions/:actionId/accept", interviewReviewHandler.AcceptAction)
 	privateGroup.POST("/learning/interview-reviews/:id/actions/:actionId/reject", interviewReviewHandler.RejectAction)
 	privateGroup.POST("/learning/interview-reviews/:id/questions/:questionId/reference-answer", interviewReviewHandler.ReferenceAnswer)
+	privateGroup.GET("/learning/memory/profile", memoryHandler.GetProfile)
+	privateGroup.GET("/learning/memory/events", memoryHandler.ListEvents)
+	privateGroup.GET("/learning/memory/corrections", memoryHandler.ListCorrections)
+	privateGroup.POST("/learning/memory/corrections", memoryHandler.CreateCorrection)
+	privateGroup.GET("/learning/memory/outbox", memoryHandler.ListOutbox)
 }
