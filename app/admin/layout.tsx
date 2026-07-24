@@ -30,6 +30,7 @@ const menuItems = [
       { key: '/admin/learning/goals', label: <Link href="/admin/learning/goals">学习目标</Link> },
       { key: '/admin/learning/plans', label: <Link href="/admin/learning/plans">学习计划</Link> },
       { key: '/admin/learning/interview-reviews', label: <Link href="/admin/learning/interview-reviews">面试复盘</Link> },
+      { key: '/admin/learning/memory', label: <Link href="/admin/learning/memory">长期记忆</Link> },
       { key: '/admin/learning/chat', label: <Link href="/admin/learning/chat">AI 教练</Link> },
     ],
   },
