@@ -14,6 +14,7 @@ from app.services.notion_retrieval import (
     NotionKnowledgeChunk,
     NotionSearchHit,
     NotionRetrievalResult,
+    dedupe_notion_hits,
 )
 
 
@@ -425,33 +426,6 @@ class ElasticsearchNotionRetriever:
 
         try:
             normalized_embedding = self._validate_embedding(query_embedding)
-            if normalized_embedding is not None:
-                lexical_payload = self._transport.search(
-                    index=self._index_alias,
-                    body={
-                        "size": 1,
-                        "query": _standard_retriever(
-                            query,
-                            _scope_filters(owner_id, notion_database_id),
-                        )["standard"]["query"],
-                    },
-                    headers={},
-                )
-                lexical_hits_container = (
-                    lexical_payload.get("hits")
-                    if isinstance(lexical_payload, Mapping)
-                    else None
-                )
-                lexical_hits = (
-                    lexical_hits_container.get("hits")
-                    if isinstance(lexical_hits_container, Mapping)
-                    else None
-                )
-                if not isinstance(lexical_hits, list):
-                    raise _ElasticsearchProviderError("invalid_lexical_gate_response")
-                if not lexical_hits:
-                    return NotionRetrievalResult.no_match("lexical_no_match")
-                _parse_hit(lexical_hits[0], owner_id, notion_database_id)
             body = _search_body(
                 owner_id=owner_id,
                 notion_database_id=notion_database_id,
@@ -487,7 +461,11 @@ class ElasticsearchNotionRetriever:
                 raise _ElasticsearchProviderError("invalid_hits_response")
             if not raw_hits:
                 return NotionRetrievalResult.no_match()
-            hits = tuple(_parse_hit(raw_hit, owner_id, notion_database_id) for raw_hit in raw_hits[:top_k])
+            hits = tuple(
+                _parse_hit(raw_hit, owner_id, notion_database_id)
+                for raw_hit in raw_hits[:top_k]
+            )
+            hits = dedupe_notion_hits(hits, limit=top_k)
             return NotionRetrievalResult.hit(hits)
         except _ElasticsearchProviderError as exc:
             return NotionRetrievalResult.unavailable(exc.reason)

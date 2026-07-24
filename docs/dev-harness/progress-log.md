@@ -1,5 +1,176 @@
 # 研发 Harness 进度日志
 
+## 2026-07-24（Stage 13：脱敏 retrieval trace 统计）
+
+### 今日完成
+
+- 在既有 `interview_review_run.retrieval_summary` JSON 内冻结并实现固定 query 版本、Notion/简历来源级 `hit/no_match/unavailable` 计数和最终选中候选计数；未新增表、列或接口路径。
+- Agent 主分析、legacy helper、参考答案统一产出来源级 trace；Go 分析和参考答案路径只从 typed trace 构造脱敏 summary，并校验 query 版本、状态计数和选中数上限。
+- 固定评测 runner 纳入 trace 断言，验证超量候选经过去重/来源上限后只记录最终选中数；trace 不含问题/回答正文、source key、URL、embedding、prompt 或模型响应。
+
+### 验收结果
+
+- 固定离线评测：7/7 通过，包含 candidate pool 和 unavailable trace 断言。
+- Agent 全量测试：142/142 通过；Go `go test ./...` 通过；`go vet ./...` 通过。
+- Go 定向 handler/repository：通过；`npm run harness:check`：7 项通过，0 errors，0 warnings；`git diff --check`：通过。
+- 本闭环未修改检索、RRF、阈值、Rerank、前端或数据库列；未宣称真实 Recall@K 或在线 trace 数据已采集。
+
+### Gate 状态
+
+- [x] Gate E：来源级脱敏计数、最终选中计数、参考答案路径映射和 trace 隐私边界已通过 Agent/Go 测试。
+- [x] Gate F：API contract、schema、进度日志和踩坑记录已同步。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再决定是否推进 Rerank 设计/实现；本阶段不继续扩大 trace 字段。
+
+## 2026-07-24（Stage 13：固定评测候选池边界）
+
+### 今日完成
+
+- 扩展离线面试复盘固定评测集，新增重复 Notion page、同页多 chunk、超出来源上限的 Notion/resume 结果场景。
+- runner 增加显式 `returnAllHits` fixture 开关，仅让该边界用例绕过 fake retriever 的 `top_k` 截断，验证真实 analyzer 候选选择在 citation allowlist 前执行。
+- 未修改 API、Schema、Go、前端、运行时 trace、DeepSeek Rerank 或线上检索逻辑。
+
+### 验收结果
+
+- 固定离线评测：7/7 通过，覆盖原有六类检索状态和候选池边界。
+- Agent 评测测试：7/7 通过；Agent 全量测试：141/141 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings；`git diff --check`：通过。
+- 本闭环仍未宣称真实 Elasticsearch Recall@K、DeepSeek Rerank 或脱敏 trace 统计已完成。
+
+### Gate 状态
+
+- [x] Gate E：重复 Notion page 去重、Notion/resume 各 Top 3、超量候选不进入 citation allowlist 已通过固定离线评测。
+- [x] Gate F：已记录 fake retriever `top_k` 截断会掩盖 analyzer 边界的踩坑和本闭环范围。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再决定是否推进脱敏 retrieval trace 统计；DeepSeek Rerank 仍后置。
+
+## 2026-07-24（Stage 13：候选池去重与来源上限）
+
+### 今日完成
+
+- Notion 检索结果按现有排名去重，同一 `page_id` 最多保留一个 chunk；Fixture 和 Elasticsearch retriever 均执行相同规则。
+- 主 LLM 分析、legacy deterministic helper、reference answer 三条路径统一在 citation allowlist 和模型上下文构造前应用候选选择。
+- Notion 与简历各自最多保留 3 条候选，保持最多 6 条个人证据候选的来源边界；没有修改 API、Schema、Go、前端、Rerank、阈值或 trace 字段。
+
+### 验收结果
+
+- 候选池定向测试：44/44 通过，覆盖同页 chunk 去重、两路来源上限、citation allowlist 和已有检索边界。
+- Agent 全量测试：141/141 通过。
+- `git diff --check`：通过。
+- 本闭环未进行真实 Elasticsearch 在线召回、Recall@K、DeepSeek Rerank 或 trace 统计验收。
+
+### Gate 状态
+
+- [x] Gate E：同页单 chunk、来源各 Top 3、三条分析入口统一候选选择已通过 Agent 测试。
+- [x] Gate F：本日志记录实现边界和测试证据；候选选择入口踩坑已写入 `pitfalls.md`。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进脱敏 retrieval trace 统计和固定评测集；DeepSeek Rerank 仍后置。
+
+## 2026-07-24（Stage 13：确定性混合召回第一闭环）
+
+### 今日完成
+
+- 固定面试题检索 query：只使用 `question`、`answer`、`position`、`jdSummary`、`questionType`，统一复用于 LLM 分析、legacy 分析和参考答案路径；没有引入 Query Expansion。
+- 移除 Notion 的 lexical hard gate。存在 query embedding 时，Elasticsearch 直接执行 BM25/`multi_match` + kNN 的 RRF 请求；仍强制执行 `owner_id + notion_database_id` 过滤和 fail-closed source 校验。
+- 简历当前 owner/current snapshot 增加确定性词法候选，并与 cosine 向量候选使用只基于排名贡献的 RRF 融合；保持 `source_key`、topK、owner 隔离和坏向量 fail-closed。
+- 未修改 Go、API contract、schema、migration、前端、LLM prompt、DeepSeek Rerank 或多题批处理编排。
+
+### 验收结果
+
+- 定向 Agent 测试：30/30 通过，覆盖固定 query、Notion BM25 + kNN scope、取消 lexical gate、简历词法/向量 RRF 和稳定排序。
+- Agent 全量测试：139/139 通过。
+- `git diff --check`：通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- 本闭环未进行真实 Elasticsearch/简历在线 Recall@K 或 DeepSeek Rerank 验收；候选去重、来源感知 Top 6、阈值和 trace 扩展留待后续小闭环。
+
+### Gate 状态
+
+- [x] Gate E：固定 query、Notion lexical gate 移除、BM25 + kNN 请求、owner/database 隔离已通过 Agent 定向测试。
+- [x] Gate E：简历 lexical + vector rank fusion、current snapshot 隔离和稳定 topK 已通过 Agent 定向测试。
+- [x] Gate F：本日志已记录实现边界和测试证据；新增踩坑见 `pitfalls.md`。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进候选去重、同页单 chunk、来源感知候选池和脱敏 trace 统计；DeepSeek Rerank 继续后置。
+
+## 2026-07-23（面试复盘检索准确度优化设计草案）
+
+### 今日完成
+
+- 用户确认同时优化 Notion 与简历检索，采用固定 query 输入，不在第一版使用 Query Expansion。
+- 明确项目经历题的证据边界：简历承担项目/经历锚点，Notion 提供同一项目的详细证据；不让 LLM 扩写新的个人事实方向。
+- 完成设计文档 `docs/superpowers/specs/2026-07-23-interview-review-retrieval-quality-optimization-design.md`，覆盖 BM25/向量召回、rank fusion、候选去重、跨来源条件式 DeepSeek Rerank、阈值降级、citation 和检索评测。
+
+### 当前边界
+
+- 本闭环只完成设计和决策沉淀，没有修改 Agent、Go、前端、API 契约或数据库 Schema。
+- Query Expansion 暂不实现；如果固定 query、别名归一化和混合召回经评测仍有稳定漏召回，再单独设计低频、批量式扩展。
+- 本轮没有宣称检索准确率已提升，也没有进行 Gate E 运行时验收。
+
+### 验收结果
+
+- 设计文档完成范围和占位符检查。
+- `git diff --check`：通过。
+- `npm run harness:check`：通过（7 项检查，0 errors，0 warnings）。
+
+### 下一步
+
+- 等用户审阅检索设计文档；确认后再创建实现计划，不直接进入编码。
+
+## 2026-07-23（跨复盘长期记忆 Phase 3 Day 5：Retrieve MySQL fallback）
+
+### 今日完成
+
+- 新增受 `AGENT_INTERNAL_SERVICE_TOKEN` 保护的 `POST /api/internal/learning/memory/retrieve`；Go 按 owner 读取完整 memory event/correction history，复用 `memoryworker.FactsFromHistory`，执行确定性 lexical fallback、topK 截断和稳定文档 ID 返回。
+- Agent `InterviewMemoryRetriever` 保持 ES hit/no_match 语义；仅在 ES transport、响应结构或私有 scope 校验失败时调用可注入的 `MySQLMemoryFallbackClient`，并严格校验 fallback 的 owner、status、identity、stable document ID、score 和必需字段。
+- 未修改 schema、migration、前端、memory 写入、correction、outbox worker 或公开检索入口；当前仓库没有现成的 `InterviewMemoryRetriever` 运行时调用点，因此本闭环只提供组合检索器和内部 endpoint，不虚构业务接入。
+
+### 验收结果
+
+- 实现分支提交：`463bacb feat: add MySQL fallback for memory retrieve`；已合并到 `main`。
+- `GOCACHE=/tmp/personal-profile-go-cache go test ./...`：通过；`GOCACHE=/tmp/personal-profile-go-cache go vet ./...`：通过。
+- Agent unittest：`137/137` 通过；`npm run harness:check`：7 项通过，0 errors，0 warnings；`git diff --check`：通过。
+- 真实在线闭环：缺少内部 token 返回 HTTP 401；owner 1 的临时 event 命中并返回 `source=mysql_fallback`；跨 owner 查询返回 `no_match`；ES transport 故障经真实 Go endpoint 和 MySQL 命中；`ARCHIVE` 后不命中、`RESTORE` 后恢复。临时 event、correction、outbox 和 ES 文档已清理，残留计数均为 0。
+
+### Gate 状态
+
+- [x] Gate E：内部 token 鉴权、请求校验、MySQL history replay、owner 隔离、lexical 排序、topK 和 correction/replay 过滤已通过 Go 测试与在线验收。
+- [x] Gate E：ES hit/no_match/failure 编排、fallback response fail-closed 校验、stable ID 和 source 语义已通过 Agent 测试与在线验收。
+- [x] Gate F：本日志已记录实现、边界、测试和在线证据；本闭环未发现需要新增的可复用踩坑。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进下一个小闭环；如后续面试复盘业务需要实际调用长期记忆，再单独增加明确的 runtime factory/call site 和对应验收。
+
+## 2026-07-23（面试复盘多题分析编排优化设计草案）
+
+### 今日完成
+
+- 用户确认采用“受控并行检索 + 动态 token 分批 + 最终结构化汇总”的 C 方案。
+- 完成设计文档 `docs/superpowers/specs/2026-07-23-interview-review-batch-analysis-optimization-design.md`，明确短文档单批分析、长文档批次逐题分析、精简投影、最终汇总和失败重试边界。
+- 明确长文档的 `findings`、pending actions 和 `memoryCandidates` 统一由最终汇总阶段生成；汇总只接收已校验的逐题精简投影和受限 `answerEvidence`。
+
+### 当前边界
+
+- 本闭环只完成设计文档和事实日志，没有修改 Agent、Go、前端、API 契约或数据库 Schema。
+- 没有创建批次检查点、批次表或新的对外接口；没有宣称实现或 Gate E 运行时验收完成。
+
+### 验收结果
+
+- 设计文档完成占位符扫描和范围一致性检查。
+- `git diff --check`：通过。
+- `npm run harness:check`：通过（7 项检查，0 errors，0 warnings）。
+
+### 下一步
+
+- 等用户审阅设计文档；确认后再创建实现计划，不在本闭环直接编码。
+
 ## 2026-07-23（跨复盘长期记忆 Phase 3 Day 4：Correction Outbox → 私有 ES）
 
 ### 今日完成
@@ -4562,3 +4733,11 @@
 ### 下一步
 
 - 等用户确认本闭环产出物后，进入真实 DeepSeek/Notion/Elasticsearch 在线验收，重点验证普通八股命中个人材料时仍不会出现个人 citation；再补真实浏览器复盘结果页和 trace/eval。
+
+## 2026-07-24（确定性混合召回验收索引）
+
+- 本日 Stage 13 确定性混合召回闭环的完整实现、边界、测试和 Gate 记录见本文件顶部同日条目。
+
+## 2026-07-24（候选池去重验收索引）
+
+- 本日候选池去重与来源上限闭环的完整实现、边界、测试和 Gate 记录见本文件顶部同日条目。

@@ -26,6 +26,7 @@ from app.models.interview_analysis import (
     InterviewQuestionAnalysisPayload,
     InterviewReportBullet,
     InterviewReportPayload,
+    InterviewRetrievalTraceSource,
     InterviewRunTraceSummary,
 )
 from app.services.citation_allowlist import CitationAllowlist
@@ -36,8 +37,10 @@ from app.services.notion_retrieval import (
     NotionKnowledgeChunk,
     NotionRetriever,
     NotionRetrievalResult,
+    NotionSearchHit,
+    dedupe_notion_hits,
 )
-from app.services.resume_retrieval import ResumeRetriever, ResumeRetrievalResult
+from app.services.resume_retrieval import ResumeChunk, ResumeRetriever, ResumeRetrievalResult
 from app.services.interview_review_llm import (
     INTERVIEW_REVIEW_LLM_VERSION,
     InterviewReviewLLM,
@@ -49,6 +52,7 @@ from app.services.interview_review_llm import (
 
 ANALYSIS_VERSION = INTERVIEW_REVIEW_LLM_VERSION
 REFERENCE_ANSWER_VERSION = "interview-reference-answer-v1"
+RETRIEVAL_QUERY_VERSION = "fixed-labeled-v1"
 _VALIDATION_SIGNALS = (
     "验证", "指标", "监控", "测试", "失败", "补偿", "边界", "重试", "回滚",
     "validate", "metric", "monitor", "test", "failure", "retry", "rollback", "boundary",
@@ -118,6 +122,27 @@ def _query_embedding(provider: TextEmbeddingProvider, query: str) -> Sequence[fl
         return None
 
 
+def _build_retrieval_query(
+    *,
+    question: str,
+    answer: str,
+    position: str,
+    jd_summary: str | None,
+    question_type: str,
+) -> str:
+    """Build the stable, field-labeled query shared by all retrieval paths."""
+
+    return "\n".join(
+        (
+            f"question: {question}",
+            f"answer: {answer}",
+            f"position: {position}",
+            f"jdSummary: {jd_summary or ''}",
+            f"questionType: {question_type}",
+        )
+    )
+
+
 def _personal_evidence_allowed(question_type: str) -> bool:
     return question_type in {"project_experience", "internship_experience", "mixed"}
 
@@ -128,6 +153,27 @@ def _retrieval_status(notion_result: NotionRetrievalResult, resume_result: Resum
     if notion_result.status == "hit" or resume_result.status == "hit":
         return "hit"
     return "no_match"
+
+
+def _select_retrieval_candidates(
+    notion_hits: Sequence[NotionSearchHit],
+    resume_chunks: Sequence[ResumeChunk],
+) -> tuple[tuple[NotionSearchHit, ...], tuple[ResumeChunk, ...]]:
+    """Apply source-aware limits before citations or model context are built."""
+
+    return dedupe_notion_hits(notion_hits, limit=3), tuple(resume_chunks[:3])
+
+
+def _retrieval_trace_source(
+    statuses: Sequence[str],
+    selected_count: int,
+) -> InterviewRetrievalTraceSource:
+    return InterviewRetrievalTraceSource(
+        hitCount=sum(status == "hit" for status in statuses),
+        noMatchCount=sum(status == "no_match" for status in statuses),
+        unavailableCount=sum(status == "unavailable" for status in statuses),
+        selectedCount=selected_count,
+    )
 
 
 def _key_points(question: str, answer: str) -> list[str]:
@@ -331,11 +377,21 @@ def analyze_interview_review(
     now = datetime.now(timezone.utc).isoformat()
     all_citations: dict[str, InterviewAnalysisCitation] = {}
     contexts: list[InterviewReviewQuestionContext] = []
+    notion_statuses: list[str] = []
+    resume_statuses: list[str] = []
+    notion_selected_count = 0
+    resume_selected_count = 0
     notion_unavailable = False
     private_knowledge_available = True
 
     for item in request.questions:
-        query = f"{item.question} {item.answer} {request.position} {request.jd_summary or ''}"
+        query = _build_retrieval_query(
+            question=item.question,
+            answer=item.answer,
+            position=request.position,
+            jd_summary=request.jd_summary,
+            question_type=item.question_type,
+        )
         query_embedding = _query_embedding(embedding_provider, query)
         notion_result = retriever.search(
             owner_id=request.owner_id,
@@ -359,21 +415,30 @@ def analyze_interview_review(
 
         retrieval_status = _retrieval_status(notion_result, resume_result)
         use_personal_evidence = _personal_evidence_allowed(item.question_type)
+        notion_hits, resume_chunks = _select_retrieval_candidates(
+            notion_result.hits,
+            resume_result.chunks,
+        )
+        notion_statuses.append(notion_result.status)
+        resume_statuses.append(resume_result.status)
+        if use_personal_evidence:
+            notion_selected_count += len(notion_hits)
+            resume_selected_count += len(resume_chunks)
 
         answer_key = f"answer:question:{item.question_id}"
-        resume_keys = tuple(chunk.source_key for chunk in resume_result.chunks) if use_personal_evidence else ()
+        resume_keys = tuple(chunk.source_key for chunk in resume_chunks) if use_personal_evidence else ()
         resume_titles = {
             chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
-            for chunk in resume_result.chunks
+            for chunk in resume_chunks
         }
         allowlist = CitationAllowlist.from_context(
             answer_source_keys=(answer_key,),
             resume_source_keys=resume_keys,
             resume_source_titles=resume_titles,
-            notion_hits=notion_result.hits if use_personal_evidence else (),
+            notion_hits=notion_hits if use_personal_evidence else (),
         )
         source_keys = [answer_key, *resume_keys]
-        source_keys.extend(hit.source_key for hit in (notion_result.hits if use_personal_evidence else ()))
+        source_keys.extend(hit.source_key for hit in (notion_hits if use_personal_evidence else ()))
         if not use_personal_evidence or retrieval_status != "hit":
             source_keys.append("ai_general")
         validated = allowlist.validate(_unique_strings(source_keys))
@@ -384,14 +449,14 @@ def analyze_interview_review(
             all_citations[source.source_key] = InterviewAnalysisCitation.model_validate(source.to_dict())
 
         evidence: list[dict[str, object]] = []
-        for chunk in (resume_result.chunks if use_personal_evidence else ()):
+        for chunk in (resume_chunks if use_personal_evidence else ()):
             evidence.append({
                 "sourceKey": chunk.source_key,
                 "sourceType": "resume",
                 "sourceTitle": f"简历片段 {chunk.chunk_index + 1}",
                 "content": chunk.content,
             })
-        for hit in (notion_result.hits if use_personal_evidence else ()):
+        for hit in (notion_hits if use_personal_evidence else ()):
             evidence.append({
                 "sourceKey": hit.source_key,
                 "sourceType": "notion",
@@ -471,6 +536,9 @@ def analyze_interview_review(
         tokensUsed=tokens_used if isinstance(tokens_used, int) else None,
         durationMs=int((perf_counter() - started_at) * 1000),
         promptVersion=INTERVIEW_REVIEW_LLM_VERSION,
+        queryVersion=RETRIEVAL_QUERY_VERSION,
+        notion=_retrieval_trace_source(notion_statuses, notion_selected_count),
+        resume=_retrieval_trace_source(resume_statuses, resume_selected_count),
     )
     # Pydantic's alias-aware model_copy uses field names for updates.
     report = InterviewReportPayload.model_validate(report.model_dump(by_alias=True))
@@ -495,6 +563,7 @@ def _analyze_interview_review_deterministic_legacy(
     embedding_provider: Optional[TextEmbeddingProvider] = None,
     resume_retriever: Optional[ResumeRetriever] = None,
 ) -> InterviewAnalyzeResponse:
+    started_at = perf_counter()
     settings = get_settings()
     retriever = retriever or _default_retriever()
     embedding_provider = embedding_provider or _default_embedding_provider()
@@ -508,9 +577,20 @@ def _analyze_interview_review_deterministic_legacy(
     finding_question_ids: list[int] = []
     finding_citation_keys: list[str] = []
     scores: list[float] = []
+    notion_statuses: list[str] = []
+    resume_statuses: list[str] = []
+    notion_selected_count = 0
+    resume_selected_count = 0
+    status_counts = {"hit": 0, "no_match": 0, "unavailable": 0}
 
     for item in request.questions:
-        query = f"{item.question} {item.answer} {request.position} {request.jd_summary or ''}"
+        query = _build_retrieval_query(
+            question=item.question,
+            answer=item.answer,
+            position=request.position,
+            jd_summary=request.jd_summary,
+            question_type=item.question_type,
+        )
         query_embedding = _query_embedding(embedding_provider, query)
         result = retriever.search(
             owner_id=request.owner_id,
@@ -526,21 +606,28 @@ def _analyze_interview_review_deterministic_legacy(
             query_embedding=query_embedding,
         )
         notion_unavailable = notion_unavailable or result.status == "unavailable"
+        notion_hits, resume_chunks = _select_retrieval_candidates(result.hits, resume_result.chunks)
+        retrieval_status = _retrieval_status(result, resume_result)
+        status_counts[retrieval_status] += 1
+        notion_statuses.append(result.status)
+        resume_statuses.append(resume_result.status)
+        notion_selected_count += len(notion_hits)
+        resume_selected_count += len(resume_chunks)
         answer_key = f"answer:question:{item.question_id}"
-        resume_keys = tuple(chunk.source_key for chunk in resume_result.chunks)
+        resume_keys = tuple(chunk.source_key for chunk in resume_chunks)
         resume_titles = {
             chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
-            for chunk in resume_result.chunks
+            for chunk in resume_chunks
         }
         allowlist = CitationAllowlist.from_context(
             answer_source_keys=(answer_key,),
             resume_source_keys=resume_keys,
             resume_source_titles=resume_titles,
-            notion_hits=result.hits,
+            notion_hits=notion_hits,
         )
         citation_keys = [answer_key]
         citation_keys.extend(resume_keys)
-        citation_keys.extend(hit.source_key for hit in result.hits)
+        citation_keys.extend(hit.source_key for hit in notion_hits)
         if result.status != "hit" and resume_result.status != "hit":
             citation_keys.append("ai_general")
         validated = allowlist.validate(_unique_strings(citation_keys))
@@ -619,6 +706,20 @@ def _analyze_interview_review_deterministic_legacy(
         questions=question_results,
         citations=list(all_citations.values()),
         suggestions=suggestions,
+        trace=InterviewRunTraceSummary(
+            questionCount=len(question_results),
+            hitCount=status_counts["hit"],
+            noMatchCount=status_counts["no_match"],
+            unavailableCount=status_counts["unavailable"],
+            citationCount=len(all_citations),
+            phase="analysis",
+            llmCalls=0,
+            durationMs=int((perf_counter() - started_at) * 1000),
+            promptVersion=ANALYSIS_VERSION,
+            queryVersion=RETRIEVAL_QUERY_VERSION,
+            notion=_retrieval_trace_source(notion_statuses, notion_selected_count),
+            resume=_retrieval_trace_source(resume_statuses, resume_selected_count),
+        ),
     )
 
 
@@ -650,7 +751,13 @@ def generate_reference_answer(
     retriever = retriever or _default_retriever()
     embedding_provider = embedding_provider or _default_embedding_provider()
     resume_retriever = resume_retriever or _default_resume_retriever()
-    query = f"{request.question} {request.answer} {request.position} {request.jd_summary or ''}"
+    query = _build_retrieval_query(
+        question=request.question,
+        answer=request.answer,
+        position=request.position,
+        jd_summary=request.jd_summary,
+        question_type="",
+    )
     query_embedding = _query_embedding(embedding_provider, query)
     retrieval = retriever.search(
         owner_id=request.owner_id,
@@ -665,22 +772,26 @@ def generate_reference_answer(
         top_k=3,
         query_embedding=query_embedding,
     )
+    notion_hits, resume_chunks = _select_retrieval_candidates(
+        retrieval.hits,
+        resume_retrieval.chunks,
+    )
     answer_key = f"answer:question:{request.question_id}"
-    resume_keys = tuple(chunk.source_key for chunk in resume_retrieval.chunks)
+    resume_keys = tuple(chunk.source_key for chunk in resume_chunks)
     resume_titles = {
         chunk.source_key: f"简历片段 {chunk.chunk_index + 1}"
-        for chunk in resume_retrieval.chunks
+        for chunk in resume_chunks
     }
     allowlist = CitationAllowlist.from_context(
         answer_source_keys=(answer_key,),
         resume_source_keys=resume_keys,
         resume_source_titles=resume_titles,
-        notion_hits=retrieval.hits,
+        notion_hits=notion_hits,
         include_ai_general=retrieval.status != "hit" and resume_retrieval.status != "hit",
     )
     source_keys = [answer_key]
     source_keys.extend(resume_keys)
-    source_keys.extend(hit.source_key for hit in retrieval.hits)
+    source_keys.extend(hit.source_key for hit in notion_hits)
     if retrieval.status != "hit" and resume_retrieval.status != "hit":
         source_keys.append("ai_general")
     validated = allowlist.validate(source_keys)
@@ -697,6 +808,9 @@ def generate_reference_answer(
         llmCalls=0,
         durationMs=int((perf_counter() - started_at) * 1000),
         promptVersion=REFERENCE_ANSWER_VERSION,
+        queryVersion=RETRIEVAL_QUERY_VERSION,
+        notion=_retrieval_trace_source((retrieval.status,), len(notion_hits)),
+        resume=_retrieval_trace_source((resume_retrieval.status,), len(resume_chunks)),
     )
     return InterviewReferenceAnswerResponse(
         runId=request.run_id or f"{REFERENCE_ANSWER_VERSION}-{request.review_id}-{request.question_id}-{uuid4().hex}",

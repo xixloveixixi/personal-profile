@@ -18,10 +18,11 @@ from evals.run_interview_review_eval import (
 class InterviewReviewEvalTests(unittest.TestCase):
     def test_fixture_covers_all_required_scenarios(self):
         cases = load_fixture(DEFAULT_FIXTURE_PATH)
-        self.assertEqual(len(cases), 6)
+        self.assertEqual(len(cases), 7)
         self.assertEqual(
             {case["scenario"] for case in cases},
             {
+                "candidate_pool",
                 "project_experience",
                 "internship_experience",
                 "general_technical",
@@ -33,8 +34,8 @@ class InterviewReviewEvalTests(unittest.TestCase):
 
     def test_eval_cases_pass(self):
         summary = run_cases(load_fixture(DEFAULT_FIXTURE_PATH))
-        self.assertEqual(summary["caseCount"], 6)
-        self.assertEqual(summary["passed"], 6)
+        self.assertEqual(summary["caseCount"], 7)
+        self.assertEqual(summary["passed"], 7)
         self.assertEqual(summary["failed"], 0)
         self.assertEqual(summary["passRate"], 1.0)
         self.assertEqual(summary["failures"], [])
@@ -73,7 +74,7 @@ class InterviewReviewEvalTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         summary = json.loads(result.stdout)
-        self.assertEqual(summary["caseCount"], 6)
+        self.assertEqual(summary["caseCount"], 7)
         self.assertEqual(summary["failed"], 0)
 
 

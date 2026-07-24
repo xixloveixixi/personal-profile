@@ -128,6 +128,34 @@ class ResumeRetrievalTests(unittest.TestCase):
         self.assertEqual({chunk.source_id for chunk in result.chunks}, {"new"})
         self.assertEqual(result.chunks[0].content, "新简历内容")
 
+    def test_lexical_and_vector_candidates_are_fused_by_rank(self):
+        self.insert_row(
+            owner_id=7,
+            source_id="current",
+            chunk_index=0,
+            content="Kafka 消息平台项目",
+            embedding=vector(0),
+        )
+        self.insert_row(
+            owner_id=7,
+            source_id="current",
+            chunk_index=1,
+            content="数据库事务治理",
+            embedding=vector(1),
+        )
+
+        result = ResumeRetriever(self.store).search(
+            owner_id=7,
+            query="Kafka 消息",
+            query_embedding=vector(1),
+            top_k=2,
+        )
+
+        self.assertEqual(result.status, "hit")
+        self.assertEqual([chunk.chunk_index for chunk in result.chunks], [0, 1])
+        self.assertGreater(result.chunks[0].score, result.chunks[1].score)
+        self.assertGreater(result.chunks[1].score, 0)
+
     def test_empty_store_and_invalid_vectors_fail_closed(self):
         retriever = ResumeRetriever(self.store)
         empty = retriever.search(

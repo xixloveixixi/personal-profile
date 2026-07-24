@@ -2046,11 +2046,24 @@
     "status": "completed",
     "promptVersion": "interview-review-llm-v1",
     "retrievalSummary": {
+      "queryVersion": "fixed-labeled-v1",
       "questionCount": 3,
       "hitCount": 2,
       "noMatchCount": 1,
       "unavailableCount": 0,
-      "citationCount": 5
+      "citationCount": 5,
+      "notion": {
+        "hitCount": 2,
+        "noMatchCount": 1,
+        "unavailableCount": 0,
+        "selectedCount": 2
+      },
+      "resume": {
+        "hitCount": 1,
+        "noMatchCount": 2,
+        "unavailableCount": 0,
+        "selectedCount": 1
+      }
     },
     "toolSummary": { "phase": "analysis", "llmCalls": 1 },
     "tokensUsed": null,
@@ -2061,7 +2074,7 @@
     "finishedAt": "2026-07-21T10:00:02Z"
   }
   ```
-- **隐私约束**：不返回 prompt、问答正文、简历全文、Notion 正文、密钥或完整模型响应；检索和工具字段只能返回脱敏计数/名称。
+- **隐私约束**：不返回 prompt、问答正文、简历全文、Notion 正文、密钥或完整模型响应；`retrievalSummary` 只允许固定 query 版本、来源级状态计数和最终选中计数，不允许题目 ID、source key、URL、正文或 embedding；`toolSummary` 只能返回脱敏阶段和调用次数。
 - **错误码**：`40100` / `40300` / `40400` / `50000`。
 - **关联表**：`interview_review_run`。
 
@@ -2118,6 +2131,7 @@
 | 2026-07-14 | 冻结 Stage 13 面试复盘列表、草稿、材料解析、异步分析、分析重试、按需参考答案、删除和建议来源扩展接口 | 支撑文档复盘、Notion 页面级证据和待确认学习行动闭环 |
 | 2026-07-20 | 重冻 Stage 13：简历独立 PDF 资源、20 MB/%PDF- 校验、resume_chunk 分块向量、按题检索和逐题/整场 0-10 评分；旧契约不得继续实现 | 对齐当前产品需求，作为业务代码开发前置条件 |
 | 2026-07-21 | 冻结 `interview_review_run` 脱敏追踪表和按 `run_id` 查询接口；只记录检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料 | 补齐 Stage 13 trace Gate E |
+| 2026-07-24 | 扩展 `retrievalSummary`：冻结固定 query 版本、按来源状态/命中数和最终选中计数；禁止正文、source key、URL、embedding 和 prompt | 支持 Stage 13 检索质量优化的脱敏 trace 统计 |
 | 2026-07-21 | 新增面试复盘批量删除接口：当前 owner 选中的 ID 原子软删除，最多 50 条，pending 行动过期 | 补齐后台列表批量清理能力 |
 
 ## 已冻结接口（跨复盘长期记忆 Phase 1）

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
@@ -12,6 +13,8 @@ from app.services.resume_store import ResumeStore, ResumeStoreError
 
 
 ResumeRetrievalStatus = Literal["hit", "no_match", "unavailable"]
+RRF_RANK_CONSTANT = 60
+_TOKEN_PATTERN = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -95,7 +98,7 @@ class ResumeRetriever:
         if not rows:
             return ResumeRetrievalResult.no_match("resume_not_uploaded")
 
-        matches: list[ResumeChunk] = []
+        chunks: list[ResumeChunk] = []
         for row in rows:
             parsed = self._parse_row(row, owner_id)
             if parsed is None:
@@ -104,7 +107,7 @@ class ResumeRetriever:
             score = _cosine_similarity(vector, embedding)
             if score is None:
                 return ResumeRetrievalResult.unavailable("invalid_resume_vector")
-            matches.append(
+            chunks.append(
                 ResumeChunk(
                     owner_id=owner_id,
                     source_id=str(row["source_id"]),
@@ -118,8 +121,26 @@ class ResumeRetriever:
                 )
             )
 
-        matches.sort(key=lambda chunk: (-chunk.score, chunk.chunk_index, chunk.source_id))
-        return ResumeRetrievalResult.hit(matches[:top_k])
+        query_tokens = _tokens(query)
+        lexical_ranked = [
+            (
+                chunk,
+                len(query_tokens & _tokens(chunk.content)) / len(query_tokens),
+            )
+            for chunk in chunks
+            if query_tokens and query_tokens & _tokens(chunk.content)
+        ]
+        lexical_ranked.sort(key=lambda item: (-item[1], item[0].chunk_index, item[0].source_id))
+        vector_ranked = sorted(
+            chunks,
+            key=lambda chunk: (-chunk.score, chunk.chunk_index, chunk.source_id),
+        )
+        fused = _rank_fusion(
+            lexical=[chunk for chunk, _score in lexical_ranked],
+            vector=vector_ranked,
+            top_k=top_k,
+        )
+        return ResumeRetrievalResult.hit(fused)
 
     def _query_vector(
         self,
@@ -181,3 +202,44 @@ def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float |
         return None
     score = sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm)
     return score if math.isfinite(score) else None
+
+
+def _tokens(value: str) -> set[str]:
+    return {token.casefold() for token in _TOKEN_PATTERN.findall(value)}
+
+
+def _rank_fusion(
+    *,
+    lexical: Sequence[ResumeChunk],
+    vector: Sequence[ResumeChunk],
+    top_k: int,
+) -> list[ResumeChunk]:
+    """Fuse independent retrieval paths using rank contributions only."""
+
+    by_key = {chunk.source_key: chunk for chunk in (*lexical, *vector)}
+    scores: dict[str, float] = {key: 0.0 for key in by_key}
+    for rank, chunk in enumerate(lexical, start=1):
+        scores[chunk.source_key] += 1.0 / (RRF_RANK_CONSTANT + rank)
+    for rank, chunk in enumerate(vector, start=1):
+        scores[chunk.source_key] += 1.0 / (RRF_RANK_CONSTANT + rank)
+
+    ranked_keys = sorted(
+        scores,
+        key=lambda key: (
+            -scores[key],
+            by_key[key].chunk_index,
+            by_key[key].source_id,
+        ),
+    )[:top_k]
+    return [
+        ResumeChunk(
+            owner_id=by_key[key].owner_id,
+            source_id=by_key[key].source_id,
+            chunk_index=by_key[key].chunk_index,
+            content=by_key[key].content,
+            embedding=by_key[key].embedding,
+            metadata=by_key[key].metadata,
+            score=scores[key],
+        )
+        for key in ranked_keys
+    ]

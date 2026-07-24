@@ -84,6 +84,10 @@ class InterviewReferenceAnswerTests(unittest.TestCase):
         self.assertEqual(len(notion), 1)
         self.assertEqual(notion[0].source_title, "消息平台重构")
         self.assertEqual(notion[0].source_url, "https://www.notion.so/page-1")
+        self.assertEqual(response.trace.query_version, "fixed-labeled-v1")
+        self.assertEqual(response.trace.notion.hit_count, 1)
+        self.assertEqual(response.trace.notion.selected_count, 1)
+        self.assertEqual(response.trace.resume.no_match_count, 1)
 
     def test_rejects_unknown_request_fields(self):
         payload = make_request().model_dump(by_alias=True)

@@ -28,6 +28,7 @@ import (
 
 const maxInterviewMaterialSize int64 = 10 * 1024 * 1024
 const maxInterviewReviewBatchDeleteSize = 50
+const interviewRetrievalQueryVersion = "fixed-labeled-v1"
 
 var errAgentUnavailable = errors.New("agent service unavailable")
 
@@ -203,16 +204,26 @@ type agentAnalyzeResponse struct {
 }
 
 type agentRunTraceSummary struct {
-	QuestionCount    int    `json:"questionCount"`
-	HitCount         int    `json:"hitCount"`
-	NoMatchCount     int    `json:"noMatchCount"`
-	UnavailableCount int    `json:"unavailableCount"`
-	CitationCount    int    `json:"citationCount"`
-	Phase            string `json:"phase"`
-	LLMCalls         int    `json:"llmCalls"`
-	TokensUsed       *uint  `json:"tokensUsed"`
-	DurationMs       uint64 `json:"durationMs"`
-	PromptVersion    string `json:"promptVersion"`
+	QuestionCount    int                       `json:"questionCount"`
+	HitCount         int                       `json:"hitCount"`
+	NoMatchCount     int                       `json:"noMatchCount"`
+	UnavailableCount int                       `json:"unavailableCount"`
+	CitationCount    int                       `json:"citationCount"`
+	Phase            string                    `json:"phase"`
+	LLMCalls         int                       `json:"llmCalls"`
+	TokensUsed       *uint                     `json:"tokensUsed"`
+	DurationMs       uint64                    `json:"durationMs"`
+	PromptVersion    string                    `json:"promptVersion"`
+	QueryVersion     string                    `json:"queryVersion"`
+	Notion           agentRetrievalTraceSource `json:"notion"`
+	Resume           agentRetrievalTraceSource `json:"resume"`
+}
+
+type agentRetrievalTraceSource struct {
+	HitCount         int `json:"hitCount"`
+	NoMatchCount     int `json:"noMatchCount"`
+	UnavailableCount int `json:"unavailableCount"`
+	SelectedCount    int `json:"selectedCount"`
 }
 
 type interviewReviewRunDTO struct {
@@ -705,7 +716,7 @@ func (h *InterviewReviewHandler) ReferenceAnswer(c *gin.Context) {
 		return
 	}
 	var agentResult agentReferenceAnswerResponse
-	if err := json.Unmarshal(responseBody, &agentResult); err != nil || agentResult.RunID != runID {
+	if err := json.Unmarshal(responseBody, &agentResult); err != nil || agentResult.RunID != runID || validateAgentRetrievalTrace(agentResult.Trace, 1) != nil {
 		traceFail("Agent 响应格式错误")
 		Fail(c, http.StatusBadGateway, 50200, "Agent 响应格式错误")
 		return
@@ -738,7 +749,7 @@ func (h *InterviewReviewHandler) ReferenceAnswer(c *gin.Context) {
 		Fail(c, http.StatusInternalServerError, 50000, "保存参考答案失败")
 		return
 	}
-	retrievalSummary, _ := json.Marshal(gin.H{"questionCount": 1, "hitCount": 0, "noMatchCount": 0, "unavailableCount": 0, "citationCount": len(agentResult.Citations)})
+	retrievalSummary, _ := json.Marshal(redactedRetrievalSummary(agentResult.Trace, len(agentResult.Citations)))
 	toolSummary, _ := json.Marshal(gin.H{"phase": "reference_answer", "llmCalls": agentResult.Trace.LLMCalls})
 	_ = h.runRepo.Complete(ownerID, reviewID, runID, agentResult.Trace.PromptVersion, retrievalSummary, toolSummary, agentResult.Trace.TokensUsed, uint64(time.Since(traceStartedAt).Milliseconds()))
 	traceCompleted = true
@@ -1198,7 +1209,7 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 		return
 	}
 	var result agentAnalyzeResponse
-	if err := json.Unmarshal(responseBody, &result); err != nil || result.RunID != runID || len(result.Questions) != len(questions) || !json.Valid(result.Report) || result.AnalysisVersion == "" || !validInterviewKnowledgeStatus(result.KnowledgeStatus) {
+	if err := json.Unmarshal(responseBody, &result); err != nil || result.RunID != runID || len(result.Questions) != len(questions) || !json.Valid(result.Report) || result.AnalysisVersion == "" || !validInterviewKnowledgeStatus(result.KnowledgeStatus) || validateAgentRetrievalTrace(result.Trace, len(questions)) != nil {
 		fail("Agent 响应格式错误")
 		return
 	}
@@ -1307,13 +1318,7 @@ func (h *InterviewReviewHandler) runAnalysis(ctx context.Context, ownerID uint64
 		fail("保存分析结果失败")
 		return
 	}
-	retrievalSummary, _ := json.Marshal(gin.H{
-		"questionCount":    result.Trace.QuestionCount,
-		"hitCount":         result.Trace.HitCount,
-		"noMatchCount":     result.Trace.NoMatchCount,
-		"unavailableCount": result.Trace.UnavailableCount,
-		"citationCount":    result.Trace.CitationCount,
-	})
+	retrievalSummary, _ := json.Marshal(redactedRetrievalSummary(result.Trace, result.Trace.CitationCount))
 	toolSummary, _ := json.Marshal(gin.H{"phase": "analysis", "llmCalls": result.Trace.LLMCalls})
 	_ = h.runRepo.Complete(ownerID, review.ID, runID, result.AnalysisVersion, retrievalSummary, toolSummary, result.Trace.TokensUsed, uint64(time.Since(startedAt).Milliseconds()))
 	completed = true
@@ -1483,6 +1488,37 @@ func validateCitationKeys(allowed map[string]struct{}, keys []string) error {
 
 func validInterviewKnowledgeStatus(value string) bool {
 	return value == "fresh" || value == "cached" || value == "unavailable"
+}
+
+func validateAgentRetrievalTrace(trace agentRunTraceSummary, questionCount int) error {
+	if questionCount <= 0 || trace.QuestionCount != questionCount || trace.QueryVersion != interviewRetrievalQueryVersion {
+		return errors.New("Agent 检索 trace 版本或题目数量错误")
+	}
+	if trace.HitCount < 0 || trace.NoMatchCount < 0 || trace.UnavailableCount < 0 ||
+		trace.HitCount+trace.NoMatchCount+trace.UnavailableCount != questionCount {
+		return errors.New("Agent 检索 trace 总状态计数错误")
+	}
+	for _, source := range []agentRetrievalTraceSource{trace.Notion, trace.Resume} {
+		if source.HitCount < 0 || source.NoMatchCount < 0 || source.UnavailableCount < 0 || source.SelectedCount < 0 ||
+			source.HitCount+source.NoMatchCount+source.UnavailableCount != questionCount ||
+			source.SelectedCount > questionCount*3 {
+			return errors.New("Agent 来源检索 trace 计数错误")
+		}
+	}
+	return nil
+}
+
+func redactedRetrievalSummary(trace agentRunTraceSummary, citationCount int) gin.H {
+	return gin.H{
+		"queryVersion":     trace.QueryVersion,
+		"questionCount":    trace.QuestionCount,
+		"hitCount":         trace.HitCount,
+		"noMatchCount":     trace.NoMatchCount,
+		"unavailableCount": trace.UnavailableCount,
+		"citationCount":    citationCount,
+		"notion":           trace.Notion,
+		"resume":           trace.Resume,
+	}
 }
 
 func validInterviewCitationType(value string) bool {

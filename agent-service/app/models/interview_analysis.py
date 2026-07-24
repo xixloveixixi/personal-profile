@@ -13,6 +13,15 @@ class InterviewAnalysisModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class InterviewRetrievalTraceSource(InterviewAnalysisModel):
+    """Redacted source-level retrieval counters safe for persisted traces."""
+
+    hit_count: int = Field(default=0, alias="hitCount", ge=0)
+    no_match_count: int = Field(default=0, alias="noMatchCount", ge=0)
+    unavailable_count: int = Field(default=0, alias="unavailableCount", ge=0)
+    selected_count: int = Field(default=0, alias="selectedCount", ge=0)
+
+
 class InterviewRunTraceSummary(InterviewAnalysisModel):
     question_count: int = Field(default=0, alias="questionCount", ge=0)
     hit_count: int = Field(default=0, alias="hitCount", ge=0)
@@ -24,6 +33,9 @@ class InterviewRunTraceSummary(InterviewAnalysisModel):
     tokens_used: Optional[int] = Field(default=None, alias="tokensUsed", ge=0)
     duration_ms: int = Field(default=0, alias="durationMs", ge=0)
     prompt_version: str = Field(default="", alias="promptVersion")
+    query_version: str = Field(default="", alias="queryVersion")
+    notion: InterviewRetrievalTraceSource = Field(default_factory=InterviewRetrievalTraceSource)
+    resume: InterviewRetrievalTraceSource = Field(default_factory=InterviewRetrievalTraceSource)
 
 
 class InterviewAnalyzeQuestionInput(InterviewAnalysisModel):

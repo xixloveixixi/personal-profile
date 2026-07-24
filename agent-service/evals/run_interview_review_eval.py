@@ -56,6 +56,7 @@ class FakeNotionRetriever:
     def __init__(self, spec: dict[str, Any], events: list[str]):
         self.status = spec["status"]
         self.reason = spec.get("reason")
+        self.return_all_hits = bool(spec.get("returnAllHits", False))
         self.hits = tuple(
             NotionSearchHit(
                 page_id=item["pageId"],
@@ -82,7 +83,8 @@ class FakeNotionRetriever:
     ) -> NotionRetrievalResult:
         self.events.append("notion")
         if self.status == "hit":
-            return NotionRetrievalResult.hit(self.hits[:top_k])
+            hits = self.hits if self.return_all_hits else self.hits[:top_k]
+            return NotionRetrievalResult.hit(hits)
         if self.status == "unavailable":
             return NotionRetrievalResult.unavailable(self.reason or "fixture_unavailable")
         return NotionRetrievalResult.no_match(self.reason or "fixture_no_match")
@@ -94,6 +96,7 @@ class FakeResumeRetriever:
     def __init__(self, spec: dict[str, Any], events: list[str]):
         self.status = spec["status"]
         self.reason = spec.get("reason")
+        self.return_all_chunks = bool(spec.get("returnAllHits", False))
         self.chunks = tuple(
             ResumeChunk(
                 owner_id=1,
@@ -118,7 +121,8 @@ class FakeResumeRetriever:
     ) -> ResumeRetrievalResult:
         self.events.append("resume")
         if self.status == "hit":
-            return ResumeRetrievalResult.hit(self.chunks[:top_k])
+            chunks = self.chunks if self.return_all_chunks else self.chunks[:top_k]
+            return ResumeRetrievalResult.hit(chunks)
         if self.status == "unavailable":
             return ResumeRetrievalResult.unavailable(self.reason or "fixture_unavailable")
         return ResumeRetrievalResult.no_match(self.reason or "fixture_no_match")
@@ -232,6 +236,7 @@ def _observed(response: Any, events: list[str]) -> dict[str, Any]:
         "knowledgeStatus": response_payload["knowledgeStatus"],
         "questions": response_payload["questions"],
         "citationKeys": [item["sourceKey"] for item in response_payload["citations"]],
+        "trace": response_payload["trace"],
         "meta": {
             "eventKinds": events,
             "retrievalBeforeLlm": retrieval_before_llm,

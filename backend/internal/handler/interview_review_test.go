@@ -1,6 +1,10 @@
 package handler
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestNormalizeInterviewReviewDeleteIDs(t *testing.T) {
 	got, err := normalizeInterviewReviewDeleteIDs([]uint64{41, 42, 41})
@@ -54,5 +58,47 @@ func TestValidResumeCitation(t *testing.T) {
 				t.Fatalf("validResumeCitation(%q, %q) = %v, want %v", test.key, test.title, got, test.want)
 			}
 		})
+	}
+}
+
+func TestValidateAgentRetrievalTrace(t *testing.T) {
+	valid := agentRunTraceSummary{
+		QuestionCount: 2, HitCount: 1, NoMatchCount: 1, QueryVersion: interviewRetrievalQueryVersion,
+		Notion: agentRetrievalTraceSource{HitCount: 1, NoMatchCount: 1, SelectedCount: 2},
+		Resume: agentRetrievalTraceSource{HitCount: 1, NoMatchCount: 1, SelectedCount: 1},
+	}
+	if err := validateAgentRetrievalTrace(valid, 2); err != nil {
+		t.Fatalf("valid trace rejected: %v", err)
+	}
+
+	invalid := valid
+	invalid.QueryVersion = "other-version"
+	if err := validateAgentRetrievalTrace(invalid, 2); err == nil {
+		t.Fatal("expected query version validation error")
+	}
+
+	invalid = valid
+	invalid.Notion.SelectedCount = 7
+	if err := validateAgentRetrievalTrace(invalid, 2); err == nil {
+		t.Fatal("expected selected count validation error")
+	}
+}
+
+func TestRedactedRetrievalSummaryContainsOnlyCounters(t *testing.T) {
+	trace := agentRunTraceSummary{
+		QuestionCount: 1, HitCount: 1, QueryVersion: interviewRetrievalQueryVersion,
+		Notion: agentRetrievalTraceSource{HitCount: 1, SelectedCount: 2},
+		Resume: agentRetrievalTraceSource{NoMatchCount: 1},
+	}
+	payload, err := json.Marshal(redactedRetrievalSummary(trace, 3))
+	if err != nil {
+		t.Fatalf("marshal summary: %v", err)
+	}
+	encoded := string(payload)
+	if strings.Contains(encoded, "content") || strings.Contains(encoded, "sourceKey") || strings.Contains(encoded, "url") {
+		t.Fatalf("summary contains non-redacted fields: %s", encoded)
+	}
+	if !strings.Contains(encoded, `"queryVersion":"fixed-labeled-v1"`) || !strings.Contains(encoded, `"selectedCount":2`) {
+		t.Fatalf("summary omitted expected counters: %s", encoded)
 	}
 }

@@ -78,6 +78,18 @@ def payload(source_value=None, score=0.9):
     return {"hits": {"hits": [{"_score": score, "_source": source_value or source()}]}}
 
 
+def multi_hit_payload():
+    return {
+        "hits": {
+            "hits": [
+                {"_score": 0.95, "_source": source(page_id="page-1", chunk_index=0)},
+                {"_score": 0.94, "_source": source(page_id="page-1", chunk_index=1)},
+                {"_score": 0.93, "_source": source(page_id="page-2", chunk_index=0)},
+            ]
+        }
+    }
+
+
 def filters(node):
     return node.get("filter", []) if isinstance(node, dict) else []
 
@@ -96,7 +108,7 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
         )
 
         self.assertEqual(result.status, "hit")
-        index, body, _ = transport.calls[1]
+        index, body, _ = transport.calls[0]
         self.assertEqual(index, "private_notion_chunks_current")
         retrievers = body["retriever"]["rrf"]["retrievers"]
         self.assertIn("standard", retrievers[0])
@@ -141,6 +153,20 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
         self.assertEqual(hit.source_key, "notion:page-1:0")
         self.assertEqual(hit.score, 0.9)
 
+    def test_keeps_one_highest_ranked_chunk_per_notion_page(self):
+        result = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_current",
+            transport=FakeTransport(multi_hit_payload()),
+        ).search(
+            owner_id=1,
+            notion_database_id="db-private",
+            query="消息",
+            top_k=3,
+        )
+
+        self.assertEqual(result.status, "hit")
+        self.assertEqual([hit.source_key for hit in result.hits], ["notion:page-1:0", "notion:page-2:0"])
+
     def test_empty_or_invalid_input_returns_explicit_no_match(self):
         transport = FakeTransport(payload())
         retriever = ElasticsearchNotionRetriever(index_alias="private_notion_chunks_current", transport=transport)
@@ -168,8 +194,8 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
         self.assertEqual(invalid.status, "unavailable")
         self.assertEqual(invalid.reason, "missing_source_field:title")
 
-    def test_dense_retrieval_requires_a_lexical_match(self):
-        transport = FakeTransport({"hits": {"hits": []}})
+    def test_dense_retrieval_is_not_blocked_by_lexical_gate(self):
+        transport = FakeTransport(payload())
         result = ElasticsearchNotionRetriever(
             index_alias="private_notion_chunks_current", transport=transport
         ).search(
@@ -179,10 +205,9 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
             query_embedding=[0.1] * EMBEDDING_DIMS,
         )
 
-        self.assertEqual(result.status, "no_match")
-        self.assertEqual(result.reason, "lexical_no_match")
+        self.assertEqual(result.status, "hit")
         self.assertEqual(len(transport.calls), 1)
-        self.assertNotIn("retriever", transport.calls[0][1])
+        self.assertIn("retriever", transport.calls[0][1])
 
     def test_transport_exception_and_scope_mismatch_do_not_leak(self):
         failed = ElasticsearchNotionRetriever(
@@ -236,8 +261,8 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
         )
 
         self.assertEqual(result.status, "hit")
-        self.assertEqual(len(transport.calls), 3)
-        fallback_body = transport.calls[2][1]
+        self.assertEqual(len(transport.calls), 2)
+        fallback_body = transport.calls[1][1]
         self.assertIn("query", fallback_body)
         self.assertIn("knn", fallback_body)
         self.assertEqual(

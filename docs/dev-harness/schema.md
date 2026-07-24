@@ -863,7 +863,7 @@
     run_type           VARCHAR(32)     NOT NULL COMMENT 'analyze / retry / reference_answer',
     status             VARCHAR(32)     NOT NULL DEFAULT 'running' COMMENT 'running / completed / failed',
     prompt_version     VARCHAR(64)     NOT NULL DEFAULT '',
-    retrieval_summary  JSON            NULL COMMENT '命中、未命中、不可用和 citation 数量等脱敏摘要',
+    retrieval_summary  JSON            NULL COMMENT '固定 query 版本、按题来源状态/命中数、候选数和 citation 数量等脱敏摘要',
     tool_summary       JSON            NULL COMMENT '调用阶段和调用次数等脱敏摘要',
     tokens_used        INT UNSIGNED    NULL,
     duration_ms        BIGINT UNSIGNED NULL,
@@ -881,7 +881,8 @@
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试复盘运行追踪';
   ```
 - **写入边界**：Go 在分析/重试/参考答案开始时创建 `running` 记录，完成或失败时更新；重复的 analyzing 请求不创建第二条运行记录。
-- **隐私边界**：`retrieval_summary` 只允许计数和状态；`tool_summary` 只允许工具/阶段名称和次数；失败信息必须脱敏并截断到 512 字。
+- **隐私边界**：`retrieval_summary` 只允许 `queryVersion`、整体计数和 `notion`/`resume` 来源级状态计数与最终选中计数；禁止题目 ID、问答正文、source key、URL、正文、embedding、prompt 和完整模型响应。`tool_summary` 只允许工具/阶段名称和次数；失败信息必须脱敏并截断到 512 字。
+- **retrieval_summary 最小 JSON 形态**：`{ queryVersion, questionCount, hitCount, noMatchCount, unavailableCount, citationCount, notion: { hitCount, noMatchCount, unavailableCount, selectedCount }, resume: { hitCount, noMatchCount, unavailableCount, selectedCount } }`。每道题在每个来源的状态计数最多增加 1；`selectedCount` 只统计经过同页去重、来源 Top 3 和题型过滤后进入 citation/model context 的候选数量，不代表原始召回池大小。
 - **关联接口**：`GET /api/private/learning/interview-reviews/:id/runs/:runId`。
 
 ### knowledge_suggestion Stage 13 来源扩展（历史契约，复盘闭环不再使用）
@@ -959,6 +960,7 @@
 | 2026-07-14 | 冻结 Stage 13 面试复盘三张 MySQL 表、`knowledge_suggestion` 来源扩展和 Supabase 私有 Notion 向量索引 | 支撑文档复盘、页面级来源追溯和待确认学习行动闭环 |
 | 2026-07-19 | 将 Stage 13 私有派生索引从 Supabase/pgvector 切换为 Elasticsearch 8.x + IK；冻结 mapping、alias、混合检索、owner/database 隔离和幂等文档 ID | 用户确认需要中文分词、BM25 + 向量混合检索和后续排序扩展 |
 | 2026-07-21 | 冻结 `interview_review_run` 运行追踪表；只存脱敏检索/工具摘要、模型版本、token、耗时和错误，不保存原始材料或 prompt | 补齐 Stage 13 trace Gate E |
+| 2026-07-24 | 冻结 `retrieval_summary` 的固定 query 版本、按题来源状态/命中数和候选计数；禁止正文、source key、URL、embedding 和 prompt | 支持 Stage 13 检索质量优化的脱敏 trace 统计 |
 | 2026-07-20 | 重冻 `resume_document`、SQLite `memory_vectors.resume_chunk`、简历替换清理和逐题/整场 0-10 评分字段 | 简历独立长期维护，按题检索上下文，旧契约不得继续实现 |
 | 2026-07-21 | 增加面试问题分类与可编辑来源字段；分析结果记录检索状态和个人证据使用状态 | 支持首次模型分类、用户校正，以及普通八股命中个人资料时仍禁止生成个人 citation |
 

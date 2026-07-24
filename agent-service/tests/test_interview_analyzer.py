@@ -16,18 +16,22 @@ from app.services.interview_analyzer import analyze_interview_review
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
     NotionKnowledgeChunk,
+    NotionSearchHit,
     NotionRetrievalResult,
 )
-from app.services.resume_retrieval import ResumeRetrievalResult
+from app.services.resume_retrieval import ResumeChunk, ResumeRetrievalResult
 
 
 class RecordingRetriever:
-    def __init__(self):
+    def __init__(self, result=None):
+        self.queries = []
         self.query_embeddings = []
+        self.result = result or NotionRetrievalResult.no_match()
 
     def search(self, *, owner_id, notion_database_id, query, top_k=5, query_embedding=None):
+        self.queries.append(query)
         self.query_embeddings.append(query_embedding)
-        return NotionRetrievalResult.no_match()
+        return self.result
 
 
 class RecordingEmbeddingProvider:
@@ -215,6 +219,120 @@ class InterviewAnalyzerTests(unittest.TestCase):
         self.assertEqual(len(retriever.query_embeddings[0]), 1536)
         self.assertEqual(len(resume_retriever.calls), 1)
         self.assertEqual(resume_retriever.calls[0][3], retriever.query_embeddings[0])
+
+    def test_analyze_uses_fixed_labeled_retrieval_query(self):
+        retriever = RecordingRetriever()
+
+        analyze_interview_review(
+            make_request(),
+            retriever=retriever,
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+        )
+
+        self.assertEqual(
+            retriever.queries[0],
+            "question: 如何处理消息幂等？\n"
+            "answer: 通过业务唯一键和失败补偿处理。\n"
+            "position: 后端开发\n"
+            "jdSummary: \n"
+            "questionType: project_experience",
+        )
+
+    def test_analyze_caps_each_source_and_deduplicates_notion_pages(self):
+        notion_hits = tuple(
+            NotionSearchHit(
+                page_id=page_id,
+                title=page_id,
+                url=f"https://notion.test/{page_id}",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash=f"hash-{page_id}-{chunk_index}",
+                chunk_index=chunk_index,
+                content=f"证据 {page_id} {chunk_index}",
+                score=1.0 - (index * 0.1),
+            )
+            for index, (page_id, chunk_index) in enumerate(
+                (("page-1", 0), ("page-1", 1), ("page-2", 0), ("page-3", 0), ("page-4", 0))
+            )
+        )
+        resume_chunks = tuple(
+            ResumeChunk(
+                owner_id=1,
+                source_id=f"resume-{index}",
+                chunk_index=index,
+                content=f"简历证据 {index}",
+                embedding=(0.25,) * 1536,
+                metadata={"sourceKey": f"resume:resume-{index}:{index}"},
+                score=1.0 - (index * 0.1),
+            )
+            for index in range(5)
+        )
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit(notion_hits)),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(ResumeRetrievalResult.hit(resume_chunks)),
+        )
+
+        source_keys = {citation.source_key for citation in response.citations}
+        self.assertEqual(
+            {key for key in source_keys if key.startswith("notion:")},
+            {"notion:page-1:0", "notion:page-2:0", "notion:page-3:0"},
+        )
+        self.assertEqual(
+            {key for key in source_keys if key.startswith("resume:")},
+            {"resume:resume-0:0", "resume:resume-1:1", "resume:resume-2:2"},
+        )
+
+    def test_trace_collects_redacted_source_statistics(self):
+        notion_hits = (
+            NotionSearchHit(
+                page_id="page-1",
+                title="page-1",
+                url="https://notion.test/page-1",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-page-1",
+                chunk_index=0,
+                content="私有证据正文不应进入 trace",
+                score=1.0,
+            ),
+            NotionSearchHit(
+                page_id="page-2",
+                title="page-2",
+                url="https://notion.test/page-2",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-page-2",
+                chunk_index=0,
+                content="另一条私有证据正文",
+                score=0.9,
+            ),
+        )
+        resume_chunk = ResumeChunk(
+            owner_id=1,
+            source_id="resume-v1",
+            chunk_index=0,
+            content="简历正文不应进入 trace",
+            embedding=(0.25,) * 1536,
+            metadata={"sourceKey": "resume:resume-v1:0"},
+            score=0.8,
+        )
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit(notion_hits)),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(ResumeRetrievalResult.hit((resume_chunk,))),
+        )
+
+        self.assertEqual(response.trace.query_version, "fixed-labeled-v1")
+        self.assertEqual(response.trace.notion.hit_count, 1)
+        self.assertEqual(response.trace.notion.selected_count, 2)
+        self.assertEqual(response.trace.resume.hit_count, 1)
+        self.assertEqual(response.trace.resume.selected_count, 1)
+        trace_payload = response.trace.model_dump(by_alias=True)
+        self.assertNotIn("content", trace_payload)
+        self.assertNotIn("sourceKey", trace_payload)
 
     def test_analyze_returns_structured_report_with_allowlisted_citations(self):
         response = analyze_interview_review(make_request())

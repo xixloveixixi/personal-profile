@@ -223,6 +223,132 @@
       ]
     },
     {
+      "id": "candidate_pool_bounds",
+      "scenario": "candidate_pool",
+      "request": {
+        "ownerId": 1,
+        "reviewId": 13045,
+        "title": "Candidate pool interview review",
+        "company": "Example Co",
+        "position": "Backend Engineer",
+        "interviewRound": "second",
+        "questions": [
+          {
+            "questionId": 13045,
+            "sortOrder": 1,
+            "question": "How did you validate the message platform design?",
+            "answer": "I compared failure paths, tested retries, and measured the rollback boundary before shipping the change.",
+            "questionType": "mixed",
+            "questionTypeSource": "user"
+          }
+        ]
+      },
+      "retrieval": {
+        "notion": {
+          "status": "hit",
+          "returnAllHits": true,
+          "hits": [
+            {
+              "pageId": "page-alpha",
+              "title": "Message Platform",
+              "url": "https://notion.example/page-alpha",
+              "lastEditedTime": "2026-07-18T10:00:00Z",
+              "contentHash": "hash-alpha-0",
+              "chunkIndex": 0,
+              "content": "Primary message platform design and retry evidence.",
+              "score": 0.99
+            },
+            {
+              "pageId": "page-alpha",
+              "title": "Message Platform",
+              "url": "https://notion.example/page-alpha",
+              "lastEditedTime": "2026-07-18T10:00:00Z",
+              "contentHash": "hash-alpha-1",
+              "chunkIndex": 1,
+              "content": "Second chunk from the same message platform page.",
+              "score": 0.98
+            },
+            {
+              "pageId": "page-beta",
+              "title": "API Reliability",
+              "url": "https://notion.example/page-beta",
+              "lastEditedTime": "2026-07-17T10:00:00Z",
+              "contentHash": "hash-beta-0",
+              "chunkIndex": 0,
+              "content": "API reliability and validation evidence.",
+              "score": 0.97
+            },
+            {
+              "pageId": "page-gamma",
+              "title": "Rollback Notes",
+              "url": "https://notion.example/page-gamma",
+              "lastEditedTime": "2026-07-16T10:00:00Z",
+              "contentHash": "hash-gamma-0",
+              "chunkIndex": 0,
+              "content": "Rollback boundary evidence.",
+              "score": 0.96
+            },
+            {
+              "pageId": "page-delta",
+              "title": "Extra Notes",
+              "url": "https://notion.example/page-delta",
+              "lastEditedTime": "2026-07-15T10:00:00Z",
+              "contentHash": "hash-delta-0",
+              "chunkIndex": 0,
+              "content": "An extra result beyond the Notion candidate limit.",
+              "score": 0.95
+            }
+          ]
+        },
+        "resume": {
+          "status": "hit",
+          "returnAllHits": true,
+          "chunks": [
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 0,
+              "content": "Message platform project anchor and validation work.",
+              "score": 0.94
+            },
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 1,
+              "content": "API reliability project responsibilities.",
+              "score": 0.93
+            },
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 2,
+              "content": "Rollback testing responsibility.",
+              "score": 0.92
+            },
+            {
+              "sourceId": "resume-v1",
+              "chunkIndex": 3,
+              "content": "An extra resume chunk beyond the source limit.",
+              "score": 0.91
+            }
+          ]
+        }
+      },
+      "assertions": [
+        {"path": "knowledgeStatus", "equals": "fresh"},
+        {"path": "questions[0].analysis.retrievalStatus", "equals": "hit"},
+        {"path": "questions[0].analysis.evidenceUsage", "equals": "used"},
+        {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13045", "resume:resume-v1:0", "resume:resume-v1:1", "resume:resume-v1:2", "notion:page-alpha:0", "notion:page-beta:0", "notion:page-gamma:0"]},
+        {"path": "citationKeys", "equals": ["answer:question:13045", "resume:resume-v1:0", "resume:resume-v1:1", "resume:resume-v1:2", "notion:page-alpha:0", "notion:page-beta:0", "notion:page-gamma:0"]},
+        {"path": "citationKeys", "operator": "not_contains", "expected": "notion:page-alpha:1"},
+        {"path": "citationKeys", "operator": "not_contains", "expected": "notion:page-delta:0"},
+        {"path": "citationKeys", "operator": "not_contains", "expected": "resume:resume-v1:3"},
+        {"path": "trace.queryVersion", "equals": "fixed-labeled-v1"},
+        {"path": "trace.notion.hitCount", "equals": 1},
+        {"path": "trace.notion.selectedCount", "equals": 3},
+        {"path": "trace.resume.hitCount", "equals": 1},
+        {"path": "trace.resume.selectedCount", "equals": 3},
+        {"path": "meta.retrievalBeforeLlm", "equals": true}
+      ]
+    },
+    {
       "id": "no_match_general",
       "scenario": "no_match",
       "request": {
@@ -301,6 +427,8 @@
         {"path": "questions[0].analysis.personalEvidenceStatus", "equals": "missing"},
         {"path": "questions[0].analysis.evidenceCitationKeys", "equals": ["answer:question:13061", "ai_general"]},
         {"path": "citationKeys", "equals": ["answer:question:13061", "ai_general"]},
+        {"path": "trace.notion.unavailableCount", "equals": 1},
+        {"path": "trace.resume.unavailableCount", "equals": 1},
         {"path": "meta.retrievalBeforeLlm", "equals": true}
       ]
     }

@@ -432,6 +432,27 @@ class NotionRetrievalResult:
         return cls(status="unavailable", reason=reason)
 
 
+def dedupe_notion_hits(
+    hits: Sequence[NotionSearchHit],
+    *,
+    limit: int = 3,
+) -> tuple[NotionSearchHit, ...]:
+    """Keep the highest-ranked chunk from each Notion page."""
+
+    if limit <= 0:
+        return ()
+    selected: list[NotionSearchHit] = []
+    seen_page_ids: set[str] = set()
+    for hit in hits:
+        if hit.page_id in seen_page_ids:
+            continue
+        seen_page_ids.add(hit.page_id)
+        selected.append(hit)
+        if len(selected) == limit:
+            break
+    return tuple(selected)
+
+
 class NotionRetriever(Protocol):
     """Replaceable contract for private Notion RAG retrieval."""
 
@@ -509,4 +530,4 @@ class FixtureNotionRetriever:
             return NotionRetrievalResult.no_match()
 
         scored.sort(key=lambda hit: (-hit.score, hit.page_id, hit.chunk_index))
-        return NotionRetrievalResult.hit(scored[:top_k])
+        return NotionRetrievalResult.hit(dedupe_notion_hits(scored, limit=top_k))

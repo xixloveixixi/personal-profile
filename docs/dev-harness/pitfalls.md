@@ -1,5 +1,21 @@
 # 研发 Harness 踩坑记录
 
+## 2026-07-24：retrieval trace 先做来源级摘要
+
+- 现有 Go/Python trace 只有整场聚合计数；直接加入逐题候选、source key 或正文会扩大隐私和契约范围。第一版只保留固定 query 版本、Notion/简历来源状态计数和最终选中数，并由 Go typed builder 生成持久化 JSON，不能把缺失历史字段解释成 0 命中。
+
+## 2026-07-24：离线 fake retriever 的 top_k 会掩盖候选池边界
+
+- 固定评测如果让 fake retriever 直接按生产 `top_k` 截断，超量结果永远到不了 analyzer，无法验证同页去重和来源 Top 3 是否在 citation allowlist 前生效。需要使用显式、仅限边界 fixture 的全量返回开关，避免改变普通 case 的检索契约。
+
+## 2026-07-24：检索 query 入口不止一个
+
+- 面试复盘检索除了主 `analyze_interview_review`，还存在 legacy 分析 helper 和 `generate_reference_answer` 两条路径；固定 query 变更必须统一替换全部调用点并用调用记录测试锁定字段，否则不同入口会产生不同召回结果。
+
+## 2026-07-24：候选去重必须早于 citation allowlist
+
+- Notion 同页多 chunk 和简历超量候选必须在三条分析入口构造 allowlist、evidence 和 Prompt 之前统一截断；只在 ES retriever 层去重仍无法约束注入的 fake/fixture retriever，只有共享候选选择 helper 才能保证边界一致。
+
 ## OWNER_REBUILD 必须先校验历史再清理 ES
 
 ### 场景
