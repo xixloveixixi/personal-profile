@@ -1,5 +1,63 @@
 # 研发 Harness 进度日志
 
+## 2026-07-24（Stage 13：长期记忆画像与事件时间线后台收尾）
+
+### 今日完成
+
+- 合入长期记忆后台页面 `/admin/learning/memory`，展示主题掌握度、画像事实、事件时间线和人工修正时间线。
+- 页面复用现有 owner-scoped private memory API，支持状态/类型筛选、事实详情、分页、归档、标记错误、合并、恢复修正，以及 loading/error/empty 状态。
+- 增加前端 memory API 类型与 client 方法，并将“长期记忆”加入学习工作台后台导航；未新增 Go API、数据库 schema/migration 或公开 Chat 能力。
+
+### 验收结果
+
+- 主工作区已合入 Agent Rerank、Rerank 定向测试和长期记忆后台页面；合并提交：`706a0a1`。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings；`npm run type-check`、`npm run build`、`git diff --check` 通过。
+- 浏览器已验证未登录访问 `/admin/learning/memory` 正确重定向 `/admin/login`；没有登录会话，因此未伪造真实画像数据态、详情抽屉或修正弹窗验收结果。
+
+### Gate 状态
+
+- [x] Gate E：页面路由生成、API client 类型检查、生产构建和未登录保护通过。
+- [ ] Gate E：登录后的真实数据态（主题/事实/事件/修正、详情抽屉和修正提交）待使用真实 owner 会话补验。
+- [x] Gate F：本日志记录页面范围、合并提交和剩余验收边界。
+
+### 下一步
+
+- 获取已授权的后台登录会话后，补做长期记忆页面真实数据态浏览器验收；在此之前不宣称该页面的 Gate E 已全部闭合。
+
+## 2026-07-24（Stage 13：条件式 DeepSeek Rerank 在线验收）
+
+### 今日完成
+
+- Agent 条件式 Rerank、脱敏 payload、严格校验和 deterministic fallback 已完成。
+
+- DeepSeek 请求只发送临时脱敏候选 ID、source/type 和最多 320 字符证据文本；不发送 question/answer 全文、source key、URL、embedding、prompt 或模型原始响应。
+- 候选池仅在低置信、排序接近、来源冲突或证据重复等场景触发，每题最多一次；无需触发时保持 deterministic 选择。
+- 成功路径使用独立 0.65 Rerank 阈值和最多 Top 3；fallback 使用独立 deterministic 阈值并继续经过 citation allowlist。
+- trace 仅增加 rerankStatus：used / not_needed / fallback_deterministic。
+
+### 验收结果
+
+- Agent 全量测试：152/152 通过。
+- 固定离线 eval：7/7 通过，passRate=1.0。
+- 真实 DeepSeek 合成在线 Rerank：通过；3 条合成候选返回，耗时约 1.5 秒，候选 ID 全部属于请求集合，分数均在 0 到 1。
+- git diff --check：通过；npm run harness:check：7 项通过，0 errors，0 warnings。
+- 在线验收只使用合成候选，未发送真实面试问题、回答、简历、Notion 内容或真实 source 元数据。
+
+### Gate 状态
+
+- [x] Gate E：条件触发、一次调用、脱敏 payload、严格响应校验、0.65 阈值、Top 3 和 deterministic fallback 已通过定向测试。
+- [x] Gate E：真实 DeepSeek 合成候选在线调用成功，并通过候选 ID 和分数范围校验。
+- [x] Gate F：本日志与 pitfalls.md 已记录实现边界、在线验收证据和 delegated worktree 运行注意事项。
+
+### 产出物检查
+
+- 文件变更：Agent 配置、分析接线、Rerank 模块、定向测试以及本次 Harness 日志。
+- 未修改 Go API、数据库 schema/migration、前端、公开 Chat、API contract 或设计文档。
+
+### 下一步
+
+- 真实多题复盘中的端到端 rerank 触发率、延迟/token 预算和 citation 展示仍需单独在线闭环；本次不将单次合成调用扩大解释为完整业务验收。
+
 ## 2026-07-24（Stage 13：脱敏 retrieval trace 统计）
 
 ### 今日完成
