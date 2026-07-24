@@ -6,6 +6,8 @@ from app.services.interview_review_llm import (
     DeepSeekInterviewReviewLLM,
     InterviewLLMReviewPayload,
     InterviewReviewLLMContext,
+    InterviewReviewMemoryContext,
+    InterviewReviewMemoryFactContext,
     InterviewReviewQuestionContext,
 )
 
@@ -232,6 +234,43 @@ class InterviewReviewLLMTests(unittest.TestCase):
         candidate = result.memory_candidates[0]
         self.assertEqual(candidate.topic_key, "distributed-idempotency")
         self.assertEqual(candidate.evidence[0].citation_key, "answer:question:501")
+
+    def test_history_context_is_serialized_as_bounded_prior(self):
+        base = make_context()
+        context = InterviewReviewLLMContext(
+            title=base.title,
+            company=base.company,
+            position=base.position,
+            interview_round=base.interview_round,
+            interview_date=base.interview_date,
+            jd_summary=base.jd_summary,
+            resume_summary=base.resume_summary,
+            questions=base.questions,
+            memory_context=InterviewReviewMemoryContext(
+                status="hit",
+                source="mysql_fallback",
+                facts=(InterviewReviewMemoryFactContext(
+                    subject_type="finding",
+                    topic_key="distributed-idempotency",
+                    title="重试边界",
+                    observation="历史复盘中缺少幂等和重试边界说明。",
+                    status="active",
+                    created_at="2026-07-23T00:00:00Z",
+                    score=1.25,
+                ),),
+            ),
+        )
+        fake = FakeLLM([json.dumps(payload(), ensure_ascii=False)])
+
+        DeepSeekInterviewReviewLLM(fake).analyze(context)
+
+        serialized = fake.prompts[0][1].content
+        self.assertIn("mysql_fallback", serialized)
+        self.assertIn("历史复盘中缺少幂等和重试边界说明", serialized)
+        self.assertNotIn("documentId", serialized)
+        self.assertNotIn("eventId", serialized)
+        self.assertNotIn("factIndex", serialized)
+        self.assertNotIn("canonicalFingerprint", serialized)
 
     def test_memory_candidates_default_to_empty_for_legacy_fixture(self):
         result = DeepSeekInterviewReviewLLM(FakeLLM([json.dumps(payload(), ensure_ascii=False)])).analyze(make_context())

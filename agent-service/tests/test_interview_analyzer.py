@@ -12,6 +12,8 @@ from app.services.interview_review_llm import (
     InterviewLLMQuestionResult,
     InterviewLLMReviewPayload,
 )
+from app.services.interview_rerank import RerankScore
+from app.services.interview_memory_index import MemoryRetrieveResult, MemorySearchHit
 from app.services.interview_analyzer import analyze_interview_review
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
@@ -53,8 +55,41 @@ class RecordingResumeRetriever:
         return self.result
 
 
+class RecordingMemoryRetriever:
+    def __init__(self, result=None, error=None):
+        self.calls = []
+        self.result = result or MemoryRetrieveResult(status="no_match")
+        self.error = error
+
+    def retrieve(self, *, owner_id, query, top_k=5, query_embedding=None):
+        self.calls.append((owner_id, query, top_k, query_embedding))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+class RecordingReranker:
+    def __init__(self, scores=None, error=None):
+        self.calls = []
+        self.scores = scores
+        self.error = error
+
+    def rerank(self, candidates):
+        self.calls.append(tuple(candidates))
+        if self.error:
+            raise self.error
+        return tuple(
+            RerankScore(candidate_id=candidate.candidate_id, relevance_score=score)
+            for candidate, score in zip(candidates, self.scores)
+        )
+
+
 class FakeReviewLLM:
+    def __init__(self):
+        self.contexts = []
+
     def analyze(self, context):
+        self.contexts.append(context)
         question_results = []
         finding_question_ids = []
         finding_citations = []
@@ -185,9 +220,10 @@ class InterviewAnalyzerTests(unittest.TestCase):
             side_effect=lambda fallback: fallback,
         )
         self._retriever_factory_patch.start()
+        self.review_llm = FakeReviewLLM()
         self._llm_patch = patch(
             "app.services.interview_analyzer.build_interview_review_llm",
-            return_value=FakeReviewLLM(),
+            return_value=self.review_llm,
         )
         self._llm_patch.start()
         self._resume_patch = patch(
@@ -238,6 +274,72 @@ class InterviewAnalyzerTests(unittest.TestCase):
             "jdSummary: \n"
             "questionType: project_experience",
         )
+
+    def test_memory_hit_is_scoped_and_injected_as_history(self):
+        memory = RecordingMemoryRetriever(MemoryRetrieveResult(
+            status="hit",
+            source="mysql_fallback",
+            hits=(MemorySearchHit(
+                document_id="memory:1:12:0",
+                owner_id=1,
+                event_id=12,
+                fact_index=0,
+                subject_type="finding",
+                canonical_fingerprint="retry-boundary",
+                topic_key="distributed-systems",
+                title="重试边界",
+                observation="历史复盘中缺少幂等和重试边界说明。",
+                status="active",
+                created_at="2026-07-23T00:00:00Z",
+                score=1.25,
+            ),),
+        ))
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            memory_retriever=memory,
+        )
+
+        self.assertEqual(len(memory.calls), 1)
+        self.assertEqual(memory.calls[0][0], 1)
+        self.assertEqual(memory.calls[0][2], 5)
+        history = self.review_llm.contexts[0].memory_context
+        self.assertEqual(history.status, "hit")
+        self.assertEqual(history.source, "mysql_fallback")
+        self.assertEqual(history.facts[0].topic_key, "distributed-systems")
+        self.assertEqual(history.facts[0].score, 1.25)
+        self.assertEqual(response.questions[0].analysis.evidence_usage, "not_applicable")
+
+    def test_memory_no_match_does_not_add_history_facts(self):
+        memory = RecordingMemoryRetriever(MemoryRetrieveResult(status="no_match"))
+
+        analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            memory_retriever=memory,
+        )
+
+        history = self.review_llm.contexts[0].memory_context
+        self.assertEqual(history.status, "no_match")
+        self.assertEqual(history.facts, ())
+
+    def test_memory_failure_keeps_current_review_available(self):
+        memory = RecordingMemoryRetriever(error=TimeoutError("memory timeout"))
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            memory_retriever=memory,
+        )
+
+        self.assertEqual(response.questions[0].analysis.score, 7)
+        self.assertEqual(self.review_llm.contexts[0].memory_context.status, "unavailable")
 
     def test_analyze_caps_each_source_and_deduplicates_notion_pages(self):
         notion_hits = tuple(
@@ -599,6 +701,155 @@ class InterviewAnalyzerTests(unittest.TestCase):
         self.assertEqual(analysis.evidence_usage, "used")
         self.assertEqual(analysis.personal_evidence_status, "supported")
         self.assertIn("resume:resume-v2:0", analysis.evidence_citation_keys)
+
+    def test_rerank_success_uses_065_threshold_and_three_candidates(self):
+        hits = tuple(
+            NotionSearchHit(
+                page_id=f"page-{index}",
+                title=f"页面 {index}",
+                url=f"https://notion.test/page-{index}",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash=f"hash-{index}",
+                chunk_index=0,
+                content=f"证据 {index}",
+                score=0.50,
+            )
+            for index in range(1, 4)
+        )
+        resume_chunks = tuple(
+            ResumeChunk(
+                owner_id=1,
+                source_id=f"resume-{index}",
+                chunk_index=0,
+                content=f"简历证据 {index}",
+                embedding=(0.25,) * 1536,
+                metadata={},
+                score=0.50,
+            )
+            for index in range(1, 4)
+        )
+        reranker = RecordingReranker([0.65, 0.64, 0.91, 0.66, 0.70, 0.80])
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit(hits)),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(ResumeRetrievalResult.hit(resume_chunks)),
+            reranker=reranker,
+        )
+
+        self.assertEqual(response.trace.rerank_status, "used")
+        self.assertEqual(len(reranker.calls), 1)
+        self.assertEqual(
+            {citation.source_key for citation in response.citations if citation.source_type == "notion"},
+            {"notion:page-3:0"},
+        )
+        self.assertEqual(
+            {citation.source_key for citation in response.citations if citation.source_type == "resume"},
+            {"resume:resume-2:0", "resume:resume-3:0"},
+        )
+
+    def test_rerank_fallback_keeps_only_deterministic_confident_candidates(self):
+        hits = (
+            NotionSearchHit(
+                page_id="page-1",
+                title="页面 1",
+                url="https://notion.test/page-1",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-1",
+                chunk_index=0,
+                content="高置信证据",
+                score=0.50,
+            ),
+            NotionSearchHit(
+                page_id="page-2",
+                title="页面 2",
+                url="https://notion.test/page-2",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-2",
+                chunk_index=0,
+                content="低置信证据",
+                score=0.20,
+            ),
+        )
+        reranker = RecordingReranker(error=TimeoutError("timeout"))
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit(hits)),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            reranker=reranker,
+        )
+
+        self.assertEqual(response.trace.rerank_status, "fallback_deterministic")
+        self.assertEqual(len(reranker.calls), 1)
+        notion_keys = {citation.source_key for citation in response.citations if citation.source_type == "notion"}
+        self.assertEqual(notion_keys, {"notion:page-1:0"})
+        self.assertNotIn("notion:page-2:0", response.questions[0].analysis.evidence_citation_keys)
+
+    def test_rerank_is_not_called_for_a_clear_single_candidate(self):
+        hit = NotionSearchHit(
+            page_id="page-1",
+            title="页面 1",
+            url="https://notion.test/page-1",
+            last_edited_time="2026-07-24T00:00:00Z",
+            content_hash="hash-1",
+            chunk_index=0,
+            content="唯一高置信证据",
+            score=0.95,
+        )
+        reranker = RecordingReranker([0.99])
+
+        response = analyze_interview_review(
+            make_request(),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit((hit,))),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            reranker=reranker,
+        )
+
+        self.assertEqual(response.trace.rerank_status, "not_needed")
+        self.assertEqual(reranker.calls, [])
+
+    def test_each_question_has_at_most_one_rerank_call(self):
+        hits = (
+            NotionSearchHit(
+                page_id="page-1",
+                title="页面 1",
+                url="https://notion.test/page-1",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-1",
+                chunk_index=0,
+                content="证据 1",
+                score=0.50,
+            ),
+            NotionSearchHit(
+                page_id="page-2",
+                title="页面 2",
+                url="https://notion.test/page-2",
+                last_edited_time="2026-07-24T00:00:00Z",
+                content_hash="hash-2",
+                chunk_index=0,
+                content="证据 2",
+                score=0.20,
+            ),
+        )
+        reranker = RecordingReranker([0.8, 0.7])
+        response = analyze_interview_review(
+            make_request([
+                {"questionId": 501, "sortOrder": 1, "question": "问题一", "answer": "回答一", "questionType": "project_experience"},
+                {"questionId": 502, "sortOrder": 2, "question": "问题二", "answer": "回答二", "questionType": "project_experience"},
+            ]),
+            retriever=RecordingRetriever(NotionRetrievalResult.hit(hits)),
+            embedding_provider=RecordingEmbeddingProvider(),
+            resume_retriever=RecordingResumeRetriever(),
+            reranker=reranker,
+        )
+
+        self.assertEqual(len(response.questions), 2)
+        self.assertEqual(len(reranker.calls), 2)
+        self.assertEqual(response.trace.rerank_status, "used")
 
 
 if __name__ == "__main__":

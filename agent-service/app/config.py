@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     embedding_provider: str = "local_deterministic"
     resume_storage_root: str = "storage/resumes"
     resume_vector_db_path: str = "storage/memory_vectors.sqlite3"
+    interview_rerank_timeout_seconds: float = 5.0
+    interview_rerank_threshold: float = Field(0.65, ge=0, le=1)
+    interview_deterministic_threshold: float = Field(0.25, ge=0, le=1)
 
     # CORS
     cors_allowed_origins: List[str] = Field(

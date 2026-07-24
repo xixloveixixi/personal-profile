@@ -34,6 +34,10 @@ class InterviewRunTraceSummary(InterviewAnalysisModel):
     duration_ms: int = Field(default=0, alias="durationMs", ge=0)
     prompt_version: str = Field(default="", alias="promptVersion")
     query_version: str = Field(default="", alias="queryVersion")
+    rerank_status: Literal["used", "not_needed", "fallback_deterministic"] = Field(
+        default="not_needed",
+        alias="rerankStatus",
+    )
     notion: InterviewRetrievalTraceSource = Field(default_factory=InterviewRetrievalTraceSource)
     resume: InterviewRetrievalTraceSource = Field(default_factory=InterviewRetrievalTraceSource)
 
