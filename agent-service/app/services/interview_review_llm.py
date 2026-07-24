@@ -6,7 +6,7 @@ import json
 import hashlib
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Protocol
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -69,6 +69,24 @@ class InterviewReviewQuestionContext:
 
 
 @dataclass(frozen=True)
+class InterviewReviewMemoryFactContext:
+    subject_type: str
+    topic_key: str
+    title: str
+    observation: str
+    status: str
+    created_at: str
+    score: float
+
+
+@dataclass(frozen=True)
+class InterviewReviewMemoryContext:
+    status: str = "unavailable"
+    source: str = "none"
+    facts: tuple[InterviewReviewMemoryFactContext, ...] = ()
+
+
+@dataclass(frozen=True)
 class InterviewReviewLLMContext:
     title: str
     company: str
@@ -78,6 +96,7 @@ class InterviewReviewLLMContext:
     jd_summary: str | None
     resume_summary: dict[str, Any] | None
     questions: tuple[InterviewReviewQuestionContext, ...]
+    memory_context: InterviewReviewMemoryContext = field(default_factory=InterviewReviewMemoryContext)
 
 
 class InterviewReviewLLM(Protocol):
@@ -147,9 +166,20 @@ def _context_payload(context: InterviewReviewLLMContext) -> dict[str, Any]:
             for item in context.questions
         ],
         "history": {
-            "profile": "当前 analyze 契约未提供独立个人画像字段。",
-            "weaknesses": "当前 analyze 契约未提供历史薄弱点字段。",
-            "strengths": "当前 analyze 契约未提供历史强项字段。",
+            "status": context.memory_context.status,
+            "source": context.memory_context.source,
+            "facts": [
+                {
+                    "subjectType": fact.subject_type,
+                    "topicKey": fact.topic_key,
+                    "title": fact.title,
+                    "observation": fact.observation,
+                    "status": fact.status,
+                    "createdAt": fact.created_at,
+                    "score": fact.score,
+                }
+                for fact in context.memory_context.facts
+            ],
         },
         "memoryCandidateRules": {
             "maxItems": 32,

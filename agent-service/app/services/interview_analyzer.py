@@ -31,6 +31,7 @@ from app.models.interview_analysis import (
 )
 from app.services.citation_allowlist import CitationAllowlist
 from app.services.embedding import TextEmbeddingProvider, build_embedding_provider
+from app.services.elasticsearch_notion import HttpxElasticsearchTransport
 from app.services.notion_retriever_factory import build_notion_retriever
 from app.services.notion_retrieval import (
     FixtureNotionRetriever,
@@ -41,10 +42,23 @@ from app.services.notion_retrieval import (
     dedupe_notion_hits,
 )
 from app.services.resume_retrieval import ResumeChunk, ResumeRetriever, ResumeRetrievalResult
+from app.services.interview_memory_index import (
+    InterviewMemoryRetriever,
+    MemoryRetrieveResult,
+    MySQLMemoryFallbackClient,
+)
+from app.services.interview_rerank import (
+    InterviewReranker,
+    RerankCandidate,
+    build_interview_reranker,
+    select_candidates,
+)
 from app.services.interview_review_llm import (
     INTERVIEW_REVIEW_LLM_VERSION,
     InterviewReviewLLM,
     InterviewReviewLLMContext,
+    InterviewReviewMemoryContext,
+    InterviewReviewMemoryFactContext,
     InterviewReviewQuestionContext,
     build_interview_review_llm,
 )
@@ -112,6 +126,90 @@ def _default_resume_retriever() -> ResumeRetriever:
     return ResumeRetriever.from_settings()
 
 
+def _default_memory_retriever(settings: object) -> InterviewMemoryRetriever | None:
+    """Build the private memory reader only when the private ES runtime is enabled."""
+
+    if not getattr(settings, "elasticsearch_enabled", False):
+        return None
+    elasticsearch_url = str(getattr(settings, "elasticsearch_url", ""))
+    if not elasticsearch_url.strip():
+        return None
+    try:
+        transport = HttpxElasticsearchTransport(
+            base_url=elasticsearch_url,
+            api_key=str(getattr(settings, "elasticsearch_api_key", "")),
+        )
+        fallback = None
+        backend_url = str(getattr(settings, "backend_url", ""))
+        service_token = str(getattr(settings, "internal_service_token", ""))
+        if backend_url.strip() and service_token.strip():
+            fallback = MySQLMemoryFallbackClient(
+                backend_url=backend_url,
+                service_token=service_token,
+            )
+        return InterviewMemoryRetriever(transport=transport, fallback=fallback)
+    except ValueError:
+        return None
+
+
+def _bounded_memory_text(value: object, limit: int) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _memory_context_from_result(result: MemoryRetrieveResult | None) -> InterviewReviewMemoryContext:
+    if result is None:
+        return InterviewReviewMemoryContext()
+    status = result.status if result.status in {"hit", "no_match", "unavailable"} else "unavailable"
+    source = result.source if result.source in {"elasticsearch", "mysql_fallback"} else "none"
+    if status != "hit":
+        return InterviewReviewMemoryContext(status=status, source=source)
+    facts = tuple(
+        InterviewReviewMemoryFactContext(
+            subject_type=_bounded_memory_text(hit.subject_type, 64),
+            topic_key=_bounded_memory_text(hit.topic_key, 128),
+            title=_bounded_memory_text(hit.title, 160),
+            observation=_bounded_memory_text(hit.observation, 500),
+            status=_bounded_memory_text(hit.status, 32),
+            created_at=_bounded_memory_text(hit.created_at, 64),
+            score=round(float(hit.score), 6),
+        )
+        for hit in result.hits[:5]
+    )
+    return InterviewReviewMemoryContext(
+        status="hit" if facts else "no_match",
+        source=source if facts else "none",
+        facts=facts,
+    )
+
+
+def _merge_memory_contexts(contexts: Sequence[InterviewReviewMemoryContext]) -> InterviewReviewMemoryContext:
+    facts: list[InterviewReviewMemoryFactContext] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    sources: set[str] = set()
+    has_unavailable = False
+    for context in contexts:
+        if context.status == "unavailable":
+            has_unavailable = True
+        if context.facts:
+            sources.add(context.source)
+        for fact in context.facts:
+            key = (fact.subject_type, fact.topic_key, fact.title, fact.observation)
+            if key in seen:
+                continue
+            seen.add(key)
+            facts.append(fact)
+            if len(facts) == 16:
+                break
+        if len(facts) == 16:
+            break
+    if facts:
+        source = next(iter(sources)) if len(sources) == 1 else "mixed"
+        return InterviewReviewMemoryContext(status="hit", source=source, facts=tuple(facts))
+    if has_unavailable:
+        return InterviewReviewMemoryContext(status="unavailable")
+    return InterviewReviewMemoryContext(status="no_match")
+
+
 def _query_embedding(provider: TextEmbeddingProvider, query: str) -> Sequence[float] | None:
     try:
         embeddings = provider.embed((query,))
@@ -162,6 +260,52 @@ def _select_retrieval_candidates(
     """Apply source-aware limits before citations or model context are built."""
 
     return dedupe_notion_hits(notion_hits, limit=3), tuple(resume_chunks[:3])
+
+
+def _safe_candidate_score(value: object) -> float:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return score if score == score and score not in (float("inf"), float("-inf")) else 0.0
+
+
+def _build_rerank_candidates(
+    notion_hits: Sequence[NotionSearchHit],
+    resume_chunks: Sequence[ResumeChunk],
+) -> tuple[RerankCandidate, ...]:
+    candidates: list[RerankCandidate] = []
+    for hit in notion_hits:
+        candidates.append(
+            RerankCandidate(
+                candidate_id=f"c{len(candidates) + 1:02d}",
+                source_type="notion",
+                evidence_text=hit.content,
+                deterministic_score=_safe_candidate_score(hit.score),
+                citation_key=hit.source_key,
+                original=hit,
+            )
+        )
+    for chunk in resume_chunks:
+        candidates.append(
+            RerankCandidate(
+                candidate_id=f"c{len(candidates) + 1:02d}",
+                source_type="resume",
+                evidence_text=chunk.content,
+                deterministic_score=_safe_candidate_score(chunk.score),
+                citation_key=chunk.source_key,
+                original=chunk,
+            )
+        )
+    return tuple(candidates)
+
+
+def _aggregate_rerank_status(statuses: Sequence[str]) -> str:
+    if "fallback_deterministic" in statuses:
+        return "fallback_deterministic"
+    if "used" in statuses:
+        return "used"
+    return "not_needed"
 
 
 def _retrieval_trace_source(
@@ -364,7 +508,9 @@ def analyze_interview_review(
     retriever: Optional[NotionRetriever] = None,
     embedding_provider: Optional[TextEmbeddingProvider] = None,
     resume_retriever: Optional[ResumeRetriever] = None,
+    memory_retriever: Optional[InterviewMemoryRetriever] = None,
     review_llm: Optional[InterviewReviewLLM] = None,
+    reranker: Optional[InterviewReranker] = None,
 ) -> InterviewAnalyzeResponse:
     """Retrieve server-owned evidence, then delegate scoring and wording to DeepSeek."""
 
@@ -373,7 +519,9 @@ def analyze_interview_review(
     retriever = retriever or _default_retriever()
     embedding_provider = embedding_provider or _default_embedding_provider()
     resume_retriever = resume_retriever or _default_resume_retriever()
+    memory_retriever = memory_retriever if memory_retriever is not None else _default_memory_retriever(settings)
     review_llm = review_llm or build_interview_review_llm()
+    reranker = reranker if reranker is not None else build_interview_reranker()
     now = datetime.now(timezone.utc).isoformat()
     all_citations: dict[str, InterviewAnalysisCitation] = {}
     contexts: list[InterviewReviewQuestionContext] = []
@@ -383,6 +531,8 @@ def analyze_interview_review(
     resume_selected_count = 0
     notion_unavailable = False
     private_knowledge_available = True
+    rerank_statuses: list[str] = []
+    memory_contexts: list[InterviewReviewMemoryContext] = []
 
     for item in request.questions:
         query = _build_retrieval_query(
@@ -393,6 +543,22 @@ def analyze_interview_review(
             question_type=item.question_type,
         )
         query_embedding = _query_embedding(embedding_provider, query)
+        memory_result: MemoryRetrieveResult | None = None
+        if memory_retriever is not None:
+            try:
+                memory_result = memory_retriever.retrieve(
+                    owner_id=request.owner_id,
+                    query=query,
+                    top_k=5,
+                    query_embedding=query_embedding,
+                )
+            except Exception:
+                memory_result = MemoryRetrieveResult(
+                    status="unavailable",
+                    reason="retrieve_failed",
+                    source="none",
+                )
+        memory_contexts.append(_memory_context_from_result(memory_result))
         notion_result = retriever.search(
             owner_id=request.owner_id,
             notion_database_id=settings.notion_interview_knowledge_database_id,
@@ -419,6 +585,28 @@ def analyze_interview_review(
             notion_result.hits,
             resume_result.chunks,
         )
+        if use_personal_evidence:
+            rerank_selection = select_candidates(
+                _build_rerank_candidates(notion_hits, resume_chunks),
+                reranker=reranker,
+                rerank_threshold=getattr(settings, "interview_rerank_threshold", 0.65),
+                deterministic_threshold=getattr(settings, "interview_deterministic_threshold", 0.25),
+            )
+            rerank_statuses.append(rerank_selection.status)
+            notion_hits = tuple(
+                candidate.original
+                for candidate in rerank_selection.selected
+                if candidate.source_type == "notion"
+            )
+            resume_chunks = tuple(
+                candidate.original
+                for candidate in rerank_selection.selected
+                if candidate.source_type == "resume"
+            )
+            if notion_result.status != "unavailable" and resume_result.status != "unavailable":
+                retrieval_status = "hit" if notion_hits or resume_chunks else "no_match"
+        else:
+            rerank_statuses.append("not_needed")
         notion_statuses.append(notion_result.status)
         resume_statuses.append(resume_result.status)
         if use_personal_evidence:
@@ -489,6 +677,7 @@ def analyze_interview_review(
         jd_summary=request.jd_summary,
         resume_summary=(request.resume_summary.model_dump(by_alias=True) if request.resume_summary else None),
         questions=tuple(contexts),
+        memory_context=_merge_memory_contexts(memory_contexts),
     )
     try:
         generated = review_llm.analyze(llm_context)
@@ -537,6 +726,7 @@ def analyze_interview_review(
         durationMs=int((perf_counter() - started_at) * 1000),
         promptVersion=INTERVIEW_REVIEW_LLM_VERSION,
         queryVersion=RETRIEVAL_QUERY_VERSION,
+        rerankStatus=_aggregate_rerank_status(rerank_statuses),
         notion=_retrieval_trace_source(notion_statuses, notion_selected_count),
         resume=_retrieval_trace_source(resume_statuses, resume_selected_count),
     )
@@ -745,12 +935,14 @@ def generate_reference_answer(
     retriever: Optional[NotionRetriever] = None,
     embedding_provider: Optional[TextEmbeddingProvider] = None,
     resume_retriever: Optional[ResumeRetriever] = None,
+    reranker: Optional[InterviewReranker] = None,
 ) -> InterviewReferenceAnswerResponse:
     started_at = perf_counter()
     settings = get_settings()
     retriever = retriever or _default_retriever()
     embedding_provider = embedding_provider or _default_embedding_provider()
     resume_retriever = resume_retriever or _default_resume_retriever()
+    reranker = reranker if reranker is not None else build_interview_reranker()
     query = _build_retrieval_query(
         question=request.question,
         answer=request.answer,
@@ -776,6 +968,27 @@ def generate_reference_answer(
         retrieval.hits,
         resume_retrieval.chunks,
     )
+    rerank_selection = select_candidates(
+        _build_rerank_candidates(notion_hits, resume_chunks),
+        reranker=reranker,
+        rerank_threshold=getattr(settings, "interview_rerank_threshold", 0.65),
+        deterministic_threshold=getattr(settings, "interview_deterministic_threshold", 0.25),
+    )
+    notion_hits = tuple(
+        candidate.original
+        for candidate in rerank_selection.selected
+        if candidate.source_type == "notion"
+    )
+    resume_chunks = tuple(
+        candidate.original
+        for candidate in rerank_selection.selected
+        if candidate.source_type == "resume"
+    )
+    retrieval_status = (
+        "unavailable"
+        if retrieval.status == "unavailable" or resume_retrieval.status == "unavailable"
+        else ("hit" if notion_hits or resume_chunks else "no_match")
+    )
     answer_key = f"answer:question:{request.question_id}"
     resume_keys = tuple(chunk.source_key for chunk in resume_chunks)
     resume_titles = {
@@ -787,12 +1000,12 @@ def generate_reference_answer(
         resume_source_keys=resume_keys,
         resume_source_titles=resume_titles,
         notion_hits=notion_hits,
-        include_ai_general=retrieval.status != "hit" and resume_retrieval.status != "hit",
+        include_ai_general=retrieval_status != "hit",
     )
     source_keys = [answer_key]
     source_keys.extend(resume_keys)
     source_keys.extend(hit.source_key for hit in notion_hits)
-    if retrieval.status != "hit" and resume_retrieval.status != "hit":
+    if retrieval_status != "hit":
         source_keys.append("ai_general")
     validated = allowlist.validate(source_keys)
     if validated.rejected:
@@ -800,15 +1013,16 @@ def generate_reference_answer(
 
     trace = InterviewRunTraceSummary(
         questionCount=1,
-        hitCount=1 if retrieval.status == "hit" or resume_retrieval.status == "hit" else 0,
-        noMatchCount=1 if retrieval.status == "no_match" and resume_retrieval.status == "no_match" else 0,
-        unavailableCount=1 if retrieval.status == "unavailable" or resume_retrieval.status == "unavailable" else 0,
+        hitCount=1 if retrieval_status == "hit" else 0,
+        noMatchCount=1 if retrieval_status == "no_match" else 0,
+        unavailableCount=1 if retrieval_status == "unavailable" else 0,
         citationCount=len(validated.accepted),
         phase="reference_answer",
         llmCalls=0,
         durationMs=int((perf_counter() - started_at) * 1000),
         promptVersion=REFERENCE_ANSWER_VERSION,
         queryVersion=RETRIEVAL_QUERY_VERSION,
+        rerankStatus=rerank_selection.status,
         notion=_retrieval_trace_source((retrieval.status,), len(notion_hits)),
         resume=_retrieval_trace_source((resume_retrieval.status,), len(resume_chunks)),
     )
@@ -817,7 +1031,7 @@ def generate_reference_answer(
         questionId=request.question_id,
         referenceAnswer=_reference_answer_text(
             request,
-            has_notion_evidence=bool(retrieval.hits) or resume_retrieval.status == "hit",
+            has_notion_evidence=bool(notion_hits) or bool(resume_chunks),
         ),
         generatedAt=datetime.now(timezone.utc).isoformat(),
         citations=[InterviewAnalysisCitation.model_validate(source.to_dict()) for source in validated.accepted],

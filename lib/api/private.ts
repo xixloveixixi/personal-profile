@@ -930,3 +930,192 @@ export function rejectKnowledgeSuggestion(
     },
   )
 }
+
+export type MemoryFindingStatus =
+  | 'active'
+  | 'improved'
+  | 'regressed'
+  | 'archived'
+  | 'invalid'
+  | 'merged'
+
+export type MemorySubjectType =
+  | 'finding'
+  | 'strength'
+  | 'behavior_signal'
+  | 'communication_pattern'
+  | 'thinking_pattern'
+
+export type MemoryEventType = 'REVIEW_APPLY' | 'REVIEW_REPLACE' | 'REVIEW_DELETE'
+export type MemoryEventStatus = 'all' | 'effective' | 'superseded' | 'invalidated'
+export type MemoryCorrectionType = 'MARK_INVALID' | 'ARCHIVE' | 'MERGE' | 'RESTORE'
+export type MemoryCorrectionTargetType = 'finding' | 'topic_mastery' | 'memory_event'
+
+export interface MemoryTopic {
+  topicKey: string
+  topicLabel: string
+  masteryScore: number
+  confidence: number
+  trend: string
+  status: string
+  timesSeen: number
+  evidenceCount: number
+  firstSeenAt: string | null
+  lastSeenAt: string | null
+  lastEventId: number | null
+}
+
+export interface MemoryFinding {
+  canonicalFingerprint: string
+  subjectType: MemorySubjectType | string
+  title: string
+  observation: string
+  status: MemoryFindingStatus | string
+  severity: string
+  confidence: number
+  timesSeen: number
+  evidenceCount: number
+  aliases: string[]
+  mergedIntoFingerprint: string | null
+  firstSeenAt: string | null
+  lastSeenAt: string | null
+  lastEventId: number | null
+}
+
+export interface MemoryProfileResponse {
+  topics: MemoryTopic[]
+  findings: MemoryFinding[]
+  page: number
+  pageSize: number
+  totalTopics: number
+  totalFindings: number
+  projectionVersion: number
+  replayedAt: string
+}
+
+export interface MemoryEvent {
+  eventId: number
+  ownerSequence: number
+  reviewId: number
+  eventType: MemoryEventType | string
+  eventStatus: string
+  normalizedInputHash: string
+  memorySchemaVersion: string
+  candidateCount: number
+  acceptedCandidateCount: number
+  rejectedCandidateCount: number
+  validationSummary: Record<string, unknown> | null
+  createdAt: string
+  supersededByEventId?: number | null
+}
+
+export interface MemoryCorrection {
+  correctionEventId: number
+  ownerSequence: number
+  correctionType: MemoryCorrectionType | string
+  targetType: MemoryCorrectionTargetType | string
+  targetKey: string
+  mergeTargetFingerprint: string | null
+  reversalOfCorrectionEventId: number | null
+  reason: string
+  createdAt: string
+}
+
+export interface MemoryPage<T> {
+  items: T[]
+  page: number
+  pageSize: number
+  total: number
+}
+
+export function getMemoryProfile(params: {
+  topicKey?: string
+  findingStatus?: MemoryFindingStatus
+  subjectType?: MemorySubjectType
+  page?: number
+  pageSize?: number
+  include?: string
+} = {}): Promise<MemoryProfileResponse> {
+  const search = new URLSearchParams()
+  if (params.topicKey) search.set('topicKey', params.topicKey)
+  if (params.findingStatus) search.set('findingStatus', params.findingStatus)
+  if (params.subjectType) search.set('subjectType', params.subjectType)
+  if (params.page) search.set('page', String(params.page))
+  if (params.pageSize) search.set('pageSize', String(params.pageSize))
+  if (params.include) search.set('include', params.include)
+  const query = search.toString()
+  return adminFetch<MemoryProfileResponse>(
+    `/api/private/learning/memory/profile${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function listMemoryEvents(params: {
+  reviewId?: number
+  eventType?: MemoryEventType
+  effective?: MemoryEventStatus
+  page?: number
+  pageSize?: number
+} = {}): Promise<MemoryPage<MemoryEvent>> {
+  const search = new URLSearchParams()
+  if (params.reviewId) search.set('reviewId', String(params.reviewId))
+  if (params.eventType) search.set('eventType', params.eventType)
+  if (params.effective) search.set('effective', params.effective)
+  if (params.page) search.set('page', String(params.page))
+  if (params.pageSize) search.set('pageSize', String(params.pageSize))
+  const query = search.toString()
+  return adminFetch<MemoryPage<MemoryEvent>>(
+    `/api/private/learning/memory/events${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function listMemoryCorrections(params: {
+  reviewId?: number
+  correctionType?: MemoryCorrectionType
+  targetType?: MemoryCorrectionTargetType
+  page?: number
+  pageSize?: number
+} = {}): Promise<MemoryPage<MemoryCorrection>> {
+  const search = new URLSearchParams()
+  if (params.reviewId) search.set('reviewId', String(params.reviewId))
+  if (params.correctionType) search.set('correctionType', params.correctionType)
+  if (params.targetType) search.set('targetType', params.targetType)
+  if (params.page) search.set('page', String(params.page))
+  if (params.pageSize) search.set('pageSize', String(params.pageSize))
+  const query = search.toString()
+  return adminFetch<MemoryPage<MemoryCorrection>>(
+    `/api/private/learning/memory/corrections${query ? `?${query}` : ''}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function createMemoryCorrection(
+  payload: {
+    correctionType: MemoryCorrectionType
+    targetType: MemoryCorrectionTargetType
+    targetKey: string
+    mergeTargetFingerprint?: string | null
+    reversalOfCorrectionEventId?: number | null
+    reason: string
+  },
+  idempotencyKey: string,
+): Promise<{
+  correctionEventId: number
+  ownerSequence: number
+  correctionType: MemoryCorrectionType
+  projectionVersion: number
+  replayed: boolean
+}> {
+  return adminFetch<{
+    correctionEventId: number
+    ownerSequence: number
+    correctionType: MemoryCorrectionType
+    projectionVersion: number
+    replayed: boolean
+  }>('/api/private/learning/memory/corrections', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(payload),
+  })
+}
