@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 import re
 from typing import Any, Literal, Mapping, Protocol, Sequence
 
@@ -31,6 +32,47 @@ class NotionKnowledgeChunk:
     content_hash: str
     chunk_index: int
     content: str
+    heading_path: tuple[str, ...] = ()
+    heading_path_text: str = ""
+    section_title: str = ""
+    heading_level: int = 0
+    segment_index: int = 0
+    chunking_version: str = "char-v1"
+    parent_id: str | None = None
+    parent_index: int = 0
+    parent_segment_index: int = 0
+
+
+@dataclass(frozen=True)
+class NotionBlock:
+    """Normalized Notion block data retained for the heading-aware chunker."""
+
+    block_id: str
+    block_type: str
+    text: str = ""
+    children: tuple["NotionBlock", ...] = ()
+
+
+@dataclass(frozen=True)
+class NotionKnowledgeParent:
+    """A full-context parent section used to hydrate a matching child."""
+
+    owner_id: int
+    notion_database_id: str
+    page_id: str
+    title: str
+    url: str
+    last_edited_time: str
+    content_hash: str
+    parent_id: str
+    parent_index: int
+    parent_segment_index: int
+    content: str
+    heading_path: tuple[str, ...]
+    heading_path_text: str
+    section_title: str
+    heading_level: int
+    chunking_version: str = "parent-child-v1"
 
 
 @dataclass(frozen=True)
@@ -45,6 +87,7 @@ class NotionPageRecord:
     last_edited_time: str
     content: str
     content_hash: str
+    blocks: tuple[NotionBlock, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,6 +113,7 @@ class NotionSyncResult:
 
     status: Literal["synced", "unavailable"]
     chunks: tuple[NotionKnowledgeChunk, ...] = ()
+    parents: tuple[NotionKnowledgeParent, ...] = ()
     created_page_ids: tuple[str, ...] = ()
     updated_page_ids: tuple[str, ...] = ()
     skipped_page_ids: tuple[str, ...] = ()
@@ -130,6 +174,23 @@ class _NotionProviderError(RuntimeError):
         self.reason = reason
 
 
+_MAX_BLOCK_DEPTH = 24
+_HEADING_TYPES = {"heading_1", "heading_2", "heading_3"}
+_RICH_TEXT_BLOCK_TYPES = {
+    "paragraph",
+    "heading_1",
+    "heading_2",
+    "heading_3",
+    "bulleted_list_item",
+    "numbered_list_item",
+    "quote",
+    "code",
+    "to_do",
+    "callout",
+    "toggle",
+}
+
+
 class NotionHttpProvider:
     """Fetch pages and blocks from one private Notion database.
 
@@ -179,11 +240,8 @@ class NotionHttpProvider:
                     raise _NotionProviderError("duplicate_page_id")
                 seen_page_ids.add(page_id)
 
-                block_payloads = self._paginate(
-                    f"/v1/blocks/{page_id}/children",
-                    method="GET",
-                )
-                content = _extract_block_text(block_payloads)
+                blocks = self._fetch_block_tree(page_id)
+                content = _extract_block_text(blocks)
                 title = _extract_page_title(payload)
                 last_edited_time = _required_string(
                     payload.get("last_edited_time"), "last_edited_time"
@@ -200,7 +258,8 @@ class NotionHttpProvider:
                         url=url,
                         last_edited_time=last_edited_time,
                         content=content,
-                        content_hash=_content_hash(content),
+                        content_hash=_page_content_hash(title, blocks),
+                        blocks=blocks,
                     )
                 )
             return NotionPageFetchResult.available(pages)
@@ -208,6 +267,23 @@ class NotionHttpProvider:
             return NotionPageFetchResult.unavailable(exc.reason)
         except Exception:
             return NotionPageFetchResult.unavailable("notion_transport_unavailable")
+
+    def _fetch_block_tree(self, page_id: str) -> tuple[NotionBlock, ...]:
+        seen_block_ids: set[str] = set()
+
+        def fetch_children(block_id: str) -> tuple[Mapping[str, Any], ...]:
+            return self._paginate(f"/v1/blocks/{block_id}/children", method="GET")
+
+        root_payloads = fetch_children(page_id)
+        return tuple(
+            _normalize_block(
+                payload,
+                depth=0,
+                seen_block_ids=seen_block_ids,
+                fetch_children=fetch_children,
+            )
+            for payload in root_payloads
+        )
 
     def _paginate(self, path: str, *, method: str) -> tuple[Mapping[str, Any], ...]:
         cursor: str | None = None
@@ -257,6 +333,8 @@ def _required_string(value: object, field: str) -> str:
 
 
 def _content_hash(content: str) -> str:
+    """Keep the legacy content-only hash helper for old callers."""
+
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
@@ -287,28 +365,415 @@ def _extract_rich_text(fragment: object) -> str:
     return ""
 
 
-def _extract_block_text(blocks: Sequence[Mapping[str, Any]]) -> str:
-    lines: list[str] = []
+def _normalize_text(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _extract_rich_text_list(value: object, reason: str) -> str:
+    if not isinstance(value, list):
+        raise _NotionProviderError(reason)
+    return _normalize_text("".join(_extract_rich_text(fragment) for fragment in value))
+
+
+def _extract_block_own_text(block_type: str, payload: Mapping[str, Any]) -> str:
+    if block_type in _RICH_TEXT_BLOCK_TYPES:
+        return _extract_rich_text_list(payload.get("rich_text"), "invalid_block_rich_text")
+    if block_type == "table_row":
+        cells = payload.get("cells")
+        if not isinstance(cells, list):
+            raise _NotionProviderError("invalid_table_row_cells")
+        cell_texts: list[str] = []
+        for cell in cells:
+            cell_texts.append(_extract_rich_text_list(cell, "invalid_table_row_cell"))
+        return _normalize_text(" | ".join(cell_texts))
+    return ""
+
+
+def _normalize_block(
+    block: Mapping[str, Any],
+    *,
+    depth: int,
+    seen_block_ids: set[str],
+    fetch_children: Any,
+) -> NotionBlock:
+    if depth > _MAX_BLOCK_DEPTH:
+        raise _NotionProviderError("notion_block_depth_exceeded")
+    block_id = _required_string(block.get("id"), "block_id")
+    if block_id in seen_block_ids:
+        raise _NotionProviderError("duplicate_block_id")
+    seen_block_ids.add(block_id)
+
+    block_type = block.get("type")
+    if not isinstance(block_type, str) or not block_type.strip():
+        raise _NotionProviderError("invalid_block_type")
+    payload = block.get(block_type)
+    if not isinstance(payload, Mapping):
+        raise _NotionProviderError("invalid_block_payload")
+    has_children = block.get("has_children", False)
+    if not isinstance(has_children, bool):
+        raise _NotionProviderError("invalid_block_children_flag")
+
+    text = _extract_block_own_text(block_type, payload)
+    children: tuple[NotionBlock, ...] = ()
+    if has_children:
+        child_payloads = fetch_children(block_id)
+        children = tuple(
+            _normalize_block(
+                child,
+                depth=depth + 1,
+                seen_block_ids=seen_block_ids,
+                fetch_children=fetch_children,
+            )
+            for child in child_payloads
+        )
+    return NotionBlock(block_id=block_id, block_type=block_type, text=text, children=children)
+
+
+def _iter_blocks_depth_first(blocks: Sequence[NotionBlock]):
     for block in blocks:
-        block_type = block.get("type")
-        if not isinstance(block_type, str):
-            raise _NotionProviderError("invalid_block_type")
-        block_payload = block.get(block_type)
-        if not isinstance(block_payload, Mapping):
-            raise _NotionProviderError("invalid_block_payload")
-        rich_text = block_payload.get("rich_text", [])
-        if not isinstance(rich_text, list):
-            raise _NotionProviderError("invalid_block_rich_text")
-        line = "".join(_extract_rich_text(fragment) for fragment in rich_text).strip()
-        if line:
-            lines.append(line)
+        yield block
+        yield from _iter_blocks_depth_first(block.children)
+
+
+def _extract_block_text(blocks: Sequence[NotionBlock]) -> str:
+    lines: list[str] = []
+    for block in _iter_blocks_depth_first(blocks):
+        if block.block_type in _HEADING_TYPES:
+            continue
+        if block.text:
+            lines.append(block.text)
     return "\n".join(lines)
+
+
+def _normalized_block_structure(blocks: Sequence[NotionBlock]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": block.block_type,
+            "text": block.text,
+            "children": _normalized_block_structure(block.children),
+        }
+        for block in blocks
+    ]
+
+
+def _hash_payload(payload: Mapping[str, Any]) -> str:
+    normalized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _page_content_hash(title: str, blocks: Sequence[NotionBlock]) -> str:
+    return _hash_payload(
+        {
+            "title": title,
+            "blocks": _normalized_block_structure(blocks),
+        }
+    )
+
+
+@dataclass(frozen=True)
+class _BodyPart:
+    block_type: str
+    text: str
+
+
+@dataclass(frozen=True)
+class _LogicalSection:
+    heading_path: tuple[str, ...]
+    heading_level: int
+    body_parts: tuple[_BodyPart, ...]
 
 
 def _chunk_content(content: str, chunk_size: int) -> tuple[str, ...]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
     return tuple(content[index : index + chunk_size] for index in range(0, len(content), chunk_size))
+
+
+def _join_body_parts(parts: Sequence[_BodyPart]) -> str:
+    return "\n".join(part.text for part in parts if part.text)
+
+
+def _body_parts_from_blocks(blocks: Sequence[NotionBlock]) -> tuple[_BodyPart, ...]:
+    parts: list[_BodyPart] = []
+    for block in _iter_blocks_depth_first(blocks):
+        if block.block_type in _HEADING_TYPES or not block.text:
+            continue
+        parts.append(_BodyPart(block.block_type, block.text))
+    return tuple(parts)
+
+
+def _page_sections(page: NotionPageRecord) -> tuple[bool, tuple[_LogicalSection, ...]]:
+    page_title = page.title.strip() or "Untitled"
+    if not page.blocks:
+        if not page.content.strip():
+            return False, ()
+        return (
+            False,
+            (
+                _LogicalSection(
+                    heading_path=(page_title,),
+                    heading_level=0,
+                    body_parts=(_BodyPart("legacy", _normalize_text(page.content)),),
+                ),
+            ),
+        )
+
+    has_heading = any(
+        block.block_type in _HEADING_TYPES and bool(block.text)
+        for block in _iter_blocks_depth_first(page.blocks)
+    )
+    if not has_heading:
+        body_parts = _body_parts_from_blocks(page.blocks)
+        return (
+            False,
+            (
+                _LogicalSection(
+                    heading_path=(page_title,),
+                    heading_level=0,
+                    body_parts=body_parts,
+                ),
+            )
+            if body_parts
+            else (),
+        )
+
+    sections: list[_LogicalSection] = []
+    heading_stack: list[tuple[int, str]] = []
+    current_parts: list[_BodyPart] = []
+
+    def flush() -> None:
+        if not current_parts:
+            return
+        sections.append(
+            _LogicalSection(
+                heading_path=(page_title,) + tuple(title for _, title in heading_stack),
+                heading_level=heading_stack[-1][0] if heading_stack else 0,
+                body_parts=tuple(current_parts),
+            )
+        )
+        current_parts.clear()
+
+    for block in _iter_blocks_depth_first(page.blocks):
+        if block.block_type in _HEADING_TYPES and block.text:
+            flush()
+            level = int(block.block_type[-1])
+            while heading_stack and heading_stack[-1][0] >= level:
+                heading_stack.pop()
+            heading_stack.append((level, block.text))
+            continue
+        if block.block_type not in _HEADING_TYPES and block.text:
+            current_parts.append(_BodyPart(block.block_type, block.text))
+    flush()
+    return True, tuple(sections)
+
+
+def _split_body_parts(
+    parts: Sequence[_BodyPart],
+    max_chars: int,
+) -> tuple[tuple[_BodyPart, ...], ...]:
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    segments: list[tuple[_BodyPart, ...]] = []
+    current: list[_BodyPart] = []
+    current_chars = 0
+
+    def flush() -> None:
+        nonlocal current, current_chars
+        if current:
+            segments.append(tuple(current))
+            current = []
+            current_chars = 0
+
+    for part in parts:
+        if not part.text:
+            continue
+        if len(part.text) > max_chars:
+            flush()
+            segments.extend(
+                (_BodyPart(part.block_type, fragment),)
+                for fragment in _chunk_content(part.text, max_chars)
+            )
+            continue
+        extra_chars = len(part.text) + (1 if current else 0)
+        if current and current_chars + extra_chars > max_chars:
+            flush()
+        current.append(part)
+        current_chars += len(part.text) + (1 if len(current) > 1 else 0)
+    flush()
+    return tuple(segments)
+
+
+def _source_structure(page: NotionPageRecord) -> list[dict[str, Any]]:
+    if page.blocks:
+        return _normalized_block_structure(page.blocks)
+    return [{"type": "legacy", "text": _normalize_text(page.content), "children": []}]
+
+
+def _chunk_hash(
+    page: NotionPageRecord,
+    *,
+    doc_kind: str,
+    content: str,
+    heading_path: tuple[str, ...],
+    heading_level: int,
+    parent_id: str,
+    parent_index: int,
+    parent_segment_index: int,
+    segment_index: int,
+    chunking_version: str,
+) -> str:
+    if not page.blocks:
+        # Keep incremental sync compatible with pre-parent-child snapshots.
+        return page.content_hash
+    return _hash_payload(
+        {
+            "doc_kind": doc_kind,
+            "page_title": page.title.strip() or "Untitled",
+            "blocks": _source_structure(page),
+            "heading_path": heading_path,
+            "heading_level": heading_level,
+            "parent_id": parent_id,
+            "parent_index": parent_index,
+            "parent_segment_index": parent_segment_index,
+            "segment_index": segment_index,
+            "content": content,
+            "chunking_version": chunking_version,
+        }
+    )
+
+
+def _parent_id(
+    page: NotionPageRecord,
+    parent_index: int,
+    parent_segment_index: int,
+) -> str:
+    return (
+        f"interview-notion-parent:{page.owner_id}:{page.notion_database_id}:"
+        f"{page.page_id}:{parent_index}:{parent_segment_index}"
+    )
+
+
+def _build_page_chunks(
+    page: NotionPageRecord,
+    *,
+    parent_max_chars: int,
+    child_max_chars: int,
+) -> tuple[tuple[NotionKnowledgeParent, ...], tuple[NotionKnowledgeChunk, ...]]:
+    has_heading, sections = _page_sections(page)
+    parents: list[NotionKnowledgeParent] = []
+    children: list[NotionKnowledgeChunk] = []
+    for parent_index, section in enumerate(sections):
+        parent_segments = _split_body_parts(section.body_parts, parent_max_chars)
+        for parent_segment_index, parent_parts in enumerate(parent_segments):
+            parent_content = _join_body_parts(parent_parts)
+            if not parent_content:
+                continue
+            parent_id = _parent_id(page, parent_index, parent_segment_index)
+            path_text = " > ".join(section.heading_path)
+            parent_version = "parent-child-v1"
+            parents.append(
+                NotionKnowledgeParent(
+                    owner_id=page.owner_id,
+                    notion_database_id=page.notion_database_id,
+                    page_id=page.page_id,
+                    title=page.title,
+                    url=page.url,
+                    last_edited_time=page.last_edited_time,
+                    content_hash=_chunk_hash(
+                        page,
+                        doc_kind="parent",
+                        content=parent_content,
+                        heading_path=section.heading_path,
+                        heading_level=section.heading_level,
+                        parent_id=parent_id,
+                        parent_index=parent_index,
+                        parent_segment_index=parent_segment_index,
+                        segment_index=0,
+                        chunking_version=parent_version,
+                    ),
+                    parent_id=parent_id,
+                    parent_index=parent_index,
+                    parent_segment_index=parent_segment_index,
+                    content=parent_content,
+                    heading_path=section.heading_path,
+                    heading_path_text=path_text,
+                    section_title=section.heading_path[-1],
+                    heading_level=section.heading_level,
+                    chunking_version=parent_version,
+                )
+            )
+
+            if has_heading:
+                child_segments = _split_body_parts(parent_parts, child_max_chars)
+            else:
+                child_segments = tuple(
+                    (_BodyPart("char", fragment),)
+                    for fragment in _chunk_content(parent_content, child_max_chars)
+                )
+            child_version = "parent-child-v1" if has_heading else "char-v1"
+            for segment_index, child_parts in enumerate(child_segments):
+                child_content = _join_body_parts(child_parts)
+                children.append(
+                    NotionKnowledgeChunk(
+                        owner_id=page.owner_id,
+                        notion_database_id=page.notion_database_id,
+                        page_id=page.page_id,
+                        title=page.title,
+                        url=page.url,
+                        last_edited_time=page.last_edited_time,
+                        content_hash=_chunk_hash(
+                            page,
+                            doc_kind="child",
+                            content=child_content,
+                            heading_path=section.heading_path,
+                            heading_level=section.heading_level,
+                            parent_id=parent_id,
+                            parent_index=parent_index,
+                            parent_segment_index=parent_segment_index,
+                            segment_index=segment_index,
+                            chunking_version=child_version,
+                        ),
+                        chunk_index=len(children),
+                        content=child_content,
+                        heading_path=section.heading_path,
+                        heading_path_text=path_text,
+                        section_title=section.heading_path[-1],
+                        heading_level=section.heading_level,
+                        segment_index=segment_index,
+                        chunking_version=child_version,
+                        parent_id=parent_id,
+                        parent_index=parent_index,
+                        parent_segment_index=parent_segment_index,
+                    )
+                )
+    return tuple(parents), tuple(children)
+
+
+def _chunks_match(
+    previous: Sequence[NotionKnowledgeChunk],
+    current: Sequence[NotionKnowledgeChunk],
+) -> bool:
+    previous_sorted = tuple(sorted(previous, key=lambda chunk: chunk.chunk_index))
+    if previous_sorted == tuple(current):
+        return True
+    if not previous_sorted or not current:
+        return False
+    if not all(chunk.chunking_version == "char-v1" for chunk in previous_sorted + tuple(current)):
+        return False
+    if len(previous_sorted) != len(current):
+        return False
+    return all(
+        old.owner_id == new.owner_id
+        and old.notion_database_id == new.notion_database_id
+        and old.page_id == new.page_id
+        and old.title == new.title
+        and old.url == new.url
+        and old.last_edited_time == new.last_edited_time
+        and old.content_hash == new.content_hash
+        and old.chunk_index == new.chunk_index
+        and old.content == new.content
+        for old, new in zip(previous_sorted, current)
+    )
 
 
 def sync_notion_pages(
@@ -318,12 +783,15 @@ def sync_notion_pages(
     notion_database_id: str,
     existing_chunks: Sequence[NotionKnowledgeChunk] = (),
     chunk_size: int = 1200,
+    parent_max_chars: int = 4000,
+    child_chunk_size: int | None = None,
 ) -> NotionSyncResult:
     """Filter and incrementally rebuild the requested private index scope."""
 
     if owner_id <= 0 or not notion_database_id.strip():
         return NotionSyncResult.unavailable("invalid_private_index_scope")
-    if chunk_size <= 0:
+    child_max_chars = chunk_size if child_chunk_size is None else child_chunk_size
+    if chunk_size <= 0 or parent_max_chars <= 0 or child_max_chars <= 0:
         return NotionSyncResult.unavailable("invalid_chunk_size")
 
     scoped_pages = [
@@ -350,33 +818,22 @@ def sync_notion_pages(
     created: list[str] = []
     updated: list[str] = []
     skipped: list[str] = []
+    parents_by_page: dict[str, tuple[NotionKnowledgeParent, ...]] = {}
 
     for page in scoped_pages:
-        previous = output_by_page.get(page.page_id)
-        unchanged = bool(previous) and all(
-            chunk.last_edited_time == page.last_edited_time
-            and chunk.content_hash == page.content_hash
-            for chunk in previous
+        page_parents, page_chunks = _build_page_chunks(
+            page,
+            parent_max_chars=parent_max_chars,
+            child_max_chars=child_max_chars,
         )
+        parents_by_page[page.page_id] = page_parents
+        previous = output_by_page.get(page.page_id)
+        unchanged = bool(previous) and _chunks_match(previous, page_chunks)
         if unchanged:
             skipped.append(page.page_id)
             continue
 
-        chunks = tuple(
-            NotionKnowledgeChunk(
-                owner_id=page.owner_id,
-                notion_database_id=page.notion_database_id,
-                page_id=page.page_id,
-                title=page.title,
-                url=page.url,
-                last_edited_time=page.last_edited_time,
-                content_hash=page.content_hash,
-                chunk_index=index,
-                content=content,
-            )
-            for index, content in enumerate(_chunk_content(page.content, chunk_size))
-        )
-        output_by_page[page.page_id] = chunks
+        output_by_page[page.page_id] = page_chunks
         (updated if previous else created).append(page.page_id)
 
     chunks = tuple(
@@ -387,6 +844,11 @@ def sync_notion_pages(
     return NotionSyncResult(
         status="synced",
         chunks=chunks,
+        parents=tuple(
+            parent
+            for page_id in sorted(parents_by_page)
+            for parent in parents_by_page[page_id]
+        ),
         created_page_ids=tuple(created),
         updated_page_ids=tuple(updated),
         skipped_page_ids=tuple(skipped),
@@ -405,6 +867,15 @@ class NotionSearchHit:
     chunk_index: int
     content: str
     score: float
+    heading_path: tuple[str, ...] = ()
+    heading_path_text: str = ""
+    section_title: str = ""
+    heading_level: int = 0
+    segment_index: int = 0
+    chunking_version: str = "char-v1"
+    parent_id: str | None = None
+    parent_index: int = 0
+    parent_segment_index: int = 0
 
     @property
     def source_key(self) -> str:
@@ -508,7 +979,9 @@ class FixtureNotionRetriever:
         )
         scored: list[NotionSearchHit] = []
         for chunk in scoped_chunks:
-            document_tokens = _tokens(f"{chunk.title} {chunk.content}")
+            document_tokens = _tokens(
+                f"{chunk.title} {chunk.heading_path_text} {chunk.section_title} {chunk.content}"
+            )
             overlap = query_tokens & document_tokens
             if not overlap:
                 continue
@@ -523,6 +996,15 @@ class FixtureNotionRetriever:
                     chunk_index=chunk.chunk_index,
                     content=chunk.content,
                     score=score,
+                    heading_path=chunk.heading_path,
+                    heading_path_text=chunk.heading_path_text,
+                    section_title=chunk.section_title,
+                    heading_level=chunk.heading_level,
+                    segment_index=chunk.segment_index,
+                    chunking_version=chunk.chunking_version,
+                    parent_id=chunk.parent_id,
+                    parent_index=chunk.parent_index,
+                    parent_segment_index=chunk.parent_segment_index,
                 )
             )
 
