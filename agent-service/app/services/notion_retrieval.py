@@ -749,6 +749,29 @@ def _build_page_chunks(
     return tuple(parents), tuple(children)
 
 
+def _build_legacy_page_chunks(
+    page: NotionPageRecord,
+    *,
+    chunk_size: int,
+) -> tuple[NotionKnowledgeChunk, ...]:
+    legacy_content = page.content or _extract_block_text(page.blocks)
+    return tuple(
+        NotionKnowledgeChunk(
+            owner_id=page.owner_id,
+            notion_database_id=page.notion_database_id,
+            page_id=page.page_id,
+            title=page.title,
+            url=page.url,
+            last_edited_time=page.last_edited_time,
+            content_hash=page.content_hash,
+            chunk_index=index,
+            content=content,
+            chunking_version="char-v1",
+        )
+        for index, content in enumerate(_chunk_content(legacy_content, chunk_size))
+    )
+
+
 def _chunks_match(
     previous: Sequence[NotionKnowledgeChunk],
     current: Sequence[NotionKnowledgeChunk],
@@ -785,11 +808,14 @@ def sync_notion_pages(
     chunk_size: int = 1200,
     parent_max_chars: int = 4000,
     child_chunk_size: int | None = None,
+    chunking_version: Literal["char-v1", "parent-child-v1"] = "parent-child-v1",
 ) -> NotionSyncResult:
     """Filter and incrementally rebuild the requested private index scope."""
 
     if owner_id <= 0 or not notion_database_id.strip():
         return NotionSyncResult.unavailable("invalid_private_index_scope")
+    if chunking_version not in {"char-v1", "parent-child-v1"}:
+        return NotionSyncResult.unavailable("invalid_chunking_version")
     child_max_chars = chunk_size if child_chunk_size is None else child_chunk_size
     if chunk_size <= 0 or parent_max_chars <= 0 or child_max_chars <= 0:
         return NotionSyncResult.unavailable("invalid_chunk_size")
@@ -821,11 +847,15 @@ def sync_notion_pages(
     parents_by_page: dict[str, tuple[NotionKnowledgeParent, ...]] = {}
 
     for page in scoped_pages:
-        page_parents, page_chunks = _build_page_chunks(
-            page,
-            parent_max_chars=parent_max_chars,
-            child_max_chars=child_max_chars,
-        )
+        if chunking_version == "char-v1":
+            page_parents = ()
+            page_chunks = _build_legacy_page_chunks(page, chunk_size=chunk_size)
+        else:
+            page_parents, page_chunks = _build_page_chunks(
+                page,
+                parent_max_chars=parent_max_chars,
+                child_max_chars=child_max_chars,
+            )
         parents_by_page[page.page_id] = page_parents
         previous = output_by_page.get(page.page_id)
         unchanged = bool(previous) and _chunks_match(previous, page_chunks)

@@ -178,6 +178,8 @@ NotionKnowledgeChunk(
 4. 验收通过后，将 `private_notion_chunks_current` 原子切换到 v2。
 5. 保留旧 v1 索引作为短期回滚依据，不在本轮自动删除。
 
+第一闭环只提供显式 `chunking_version="parent-child-v1"` 的解析/切分结果；现有生产同步入口在 v2 writer、mapping 和 hydration 完成前必须显式使用 `char-v1`，避免新数据写入旧 v1 mapping。
+
 如果走原索引增量更新，snapshot reader 遇到缺少 `doc_kind` / `parent_id`、缺少 `chunking_version` 或版本不是 `parent-child-v1` 的文档时，必须判定为 stale，不能错误跳过。
 
 ## 6. 检索与 citation

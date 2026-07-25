@@ -374,6 +374,28 @@ class HeadingParentChildTests(unittest.TestCase):
         self.assertEqual(second.chunks[0].heading_level, 2)
         self.assertEqual(second.updated_page_ids, ("page-hash",))
 
+    def test_legacy_version_does_not_emit_parent_documents(self):
+        page = structured_page(
+            "page-legacy",
+            "Legacy page",
+            [
+                NotionBlock("h", "heading_1", "Section"),
+                NotionBlock("p", "paragraph", "body"),
+            ],
+        )
+
+        result = sync_notion_pages(
+            [page],
+            owner_id=1,
+            notion_database_id="db-private",
+            chunk_size=3,
+            chunking_version="char-v1",
+        )
+
+        self.assertEqual(result.parents, ())
+        self.assertEqual([chunk.content for chunk in result.chunks], ["bod", "y"])
+        self.assertTrue(all(chunk.chunking_version == "char-v1" for chunk in result.chunks))
+
 
 class RecursiveProviderTests(unittest.TestCase):
     def test_nested_children_and_supported_block_text_are_normalized(self):

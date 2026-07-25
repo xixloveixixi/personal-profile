@@ -114,6 +114,7 @@ def sync_private_notion_index(
             notion_database_id=notion_database_id,
             existing_chunks=existing_chunks,
             chunk_size=chunk_size,
+            chunking_version="char-v1",
         )
     except Exception:
         return NotionIndexSyncResult.unavailable("notion_provider_invalid_response")
