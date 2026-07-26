@@ -45,6 +45,17 @@ class RrfLicenseFallbackTransport:
         return payload()
 
 
+class ParentHydrationTransport(FakeTransport):
+    def __init__(self, parent_documents, **kwargs):
+        super().__init__(**kwargs)
+        self.parent_documents = parent_documents
+        self.mget_calls = []
+
+    def mget(self, *, index, body, headers):
+        self.mget_calls.append((index, body, headers))
+        return {"docs": self.parent_documents}
+
+
 class SnapshotTransport:
     def __init__(self, payloads=None, error=None):
         self.payloads = list(payloads or [{"hits": {"hits": []}}])
@@ -70,6 +81,43 @@ def source(**overrides):
         "chunk_index": 0,
         "content": "Go 幂等和失败补偿",
     }
+    value.update(overrides)
+    return value
+
+
+def v2_child_source(**overrides):
+    value = source(
+        doc_kind="child",
+        chunking_version="parent-child-v1",
+        heading_path=["消息平台重构", "架构设计"],
+        heading_path_text="消息平台重构 > 架构设计",
+        section_title="架构设计",
+        heading_level=2,
+        segment_index=0,
+        parent_id="interview-notion-parent:1:db-private:page-1:0:0",
+        parent_index=0,
+        parent_segment_index=0,
+        search_text="消息平台重构 > 架构设计\nGo 幂等和失败补偿",
+        index_version="v2",
+    )
+    value.update(overrides)
+    return value
+
+
+def v2_parent_source(**overrides):
+    value = source(
+        doc_kind="parent",
+        chunking_version="parent-child-v1",
+        parent_id="interview-notion-parent:1:db-private:page-1:0:0",
+        parent_index=0,
+        parent_segment_index=0,
+        heading_path=["消息平台重构", "架构设计"],
+        heading_path_text="消息平台重构 > 架构设计",
+        section_title="架构设计",
+        heading_level=2,
+        content="完整的消息平台重构章节上下文",
+        index_version="v2",
+    )
     value.update(overrides)
     return value
 
@@ -273,8 +321,116 @@ class ElasticsearchNotionRetrieverTests(unittest.TestCase):
             ],
         )
 
+    def test_v2_search_is_child_only_and_hydrates_parent_context(self):
+        parent_id = "interview-notion-parent:1:db-private:page-1:0:0"
+        transport = ParentHydrationTransport(
+            parent_documents=[
+                {
+                    "_id": parent_id,
+                    "found": True,
+                    "_source": v2_parent_source(),
+                }
+            ],
+            payload=payload(v2_child_source()),
+        )
+        result = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+            transport=transport,
+        ).search(
+            owner_id=1,
+            notion_database_id="db-private",
+            query="幂等失败补偿",
+            top_k=3,
+            query_embedding=[0.1] * EMBEDDING_DIMS,
+        )
+
+        self.assertEqual(result.status, "hit")
+        self.assertEqual(result.hits[0].parent_id, parent_id)
+        self.assertEqual(result.hits[0].content, "Go 幂等和失败补偿")
+        self.assertEqual(result.hits[0].context_content, "完整的消息平台重构章节上下文")
+        search_body = transport.calls[0][1]
+        retrievers = search_body["retriever"]["rrf"]["retrievers"]
+        standard_filters = retrievers[0]["standard"]["query"]["bool"]["filter"]
+        knn_filters = retrievers[1]["knn"]["filter"]
+        self.assertIn({"term": {"doc_kind": "child"}}, standard_filters)
+        self.assertEqual(standard_filters, knn_filters)
+        self.assertIn(
+            "search_text",
+            retrievers[0]["standard"]["query"]["bool"]["must"][0]["multi_match"]["fields"],
+        )
+        self.assertEqual(transport.mget_calls[0][1]["docs"][0]["_id"], parent_id)
+
+    def test_v2_parent_hydration_failure_is_unavailable(self):
+        transport = ParentHydrationTransport(
+            parent_documents=[
+                {
+                    "_id": "interview-notion-parent:1:db-private:page-1:0:0",
+                    "found": False,
+                }
+            ],
+            payload=payload(v2_child_source()),
+        )
+        result = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+            transport=transport,
+        ).search(owner_id=1, notion_database_id="db-private", query="幂等")
+
+        self.assertEqual(result.status, "unavailable")
+        self.assertEqual(result.reason, "parent_hydration_missing")
+
+    def test_v2_parent_scope_mismatch_is_unavailable(self):
+        transport = ParentHydrationTransport(
+            parent_documents=[
+                {
+                    "_id": "interview-notion-parent:1:db-private:page-1:0:0",
+                    "found": True,
+                    "_source": v2_parent_source(owner_id="2"),
+                }
+            ],
+            payload=payload(v2_child_source()),
+        )
+        result = ElasticsearchNotionRetriever(
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+            transport=transport,
+        ).search(owner_id=1, notion_database_id="db-private", query="幂等")
+
+        self.assertEqual(result.status, "unavailable")
+        self.assertEqual(result.reason, "owner_scope_mismatch")
+
 
 class ElasticsearchNotionChunkSnapshotReaderTests(unittest.TestCase):
+    def test_v2_snapshot_reads_children_only_and_preserves_parent_metadata(self):
+        transport = SnapshotTransport(
+            payloads=[
+                {
+                    "hits": {
+                        "hits": [
+                            {
+                                "sort": ["page-1", 0],
+                                "_source": v2_child_source(),
+                            }
+                        ]
+                    }
+                }
+            ]
+        )
+        chunks = ElasticsearchNotionChunkSnapshotReader(
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+            transport=transport,
+        ).load_chunks(owner_id=1, notion_database_id="db-private")
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].chunking_version, "parent-child-v1")
+        self.assertEqual(chunks[0].parent_id, "interview-notion-parent:1:db-private:page-1:0:0")
+        self.assertIn(
+            {"term": {"doc_kind": "child"}},
+            transport.calls[0][1]["query"]["bool"]["filter"],
+        )
+
     def test_reads_scoped_chunks_and_paginates_with_search_after(self):
         first_hits = [
             {

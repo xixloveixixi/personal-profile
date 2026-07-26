@@ -77,7 +77,7 @@ Notion API 原生返回 block JSON，不返回 Markdown 或 HTML。公开博客�
 
 ### 3.3 无标题、超长 parent 和 child fallback
 
-- 页面没有任何标题时，以页面标题作为逻辑 parent 路径；child 保留 `char-v1` 的 1200 字符固定切分作为兼容 fallback。
+- 页面没有任何标题时，以页面标题作为逻辑 parent 路径；在显式 `parent-child-v1` 模式下仍生成 parent/child，页面标题作为唯一标题路径，保证可以写入 strict v2 mapping。只有显式 `char-v1` 同步才使用固定字符切分兼容旧索引。
 - 第一个标题前的正文归入页面标题路径；如果页面标题为空，使用 `Untitled`。
 - 默认单个 parent 最大长度为 4000 字符，配置可覆盖。
 - parent 超过最大长度时，先按段落边界拆成 parent segment；单个段落仍超长时才使用固定字符切分。

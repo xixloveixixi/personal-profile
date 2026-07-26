@@ -1,5 +1,260 @@
 # 研发 Harness 进度日志
 
+## 2026-07-26（Stage 13：独立 v1 baseline 与真实 Notion v1/v2 A/B 完成）
+
+### 今日目标
+
+- 用当前真实 Notion 语料重新生成独立 v1 baseline，完成与 v2 parent-child 生产物理索引的同语料 paired A/B；不修改 current alias。
+
+### 今日完成
+
+- 新增并验证不挂 alias 的 `private_notion_chunks_v1_eval`，复用 v1 `char-v1` mapping 和 writer；v1 eval scope reset 只带 owner/database filter。
+- runner 改为校验 `private_notion_chunks_current -> private_notion_chunks_v2`，读取当前 v2 child snapshot，并把 freshly planned v2 chunk metadata 与真实 Notion 页面集合、编辑时间和 chunk hash 配对校验；不一致时 fail-closed。
+- 修正 v1 bulk 后 near-real-time refresh 窗口造成的 baseline 数量误判；校验等待目标文档数和 embedding 覆盖率一致。
+- no-match probe 在评测时使用词法边界路径，不把 kNN 对任意向量返回近邻误判为业务 false positive；v1/v2 质量 query 仍使用相同 hybrid 路径。
+- 真实语料：9 个页面；v1 eval 193 个 chunk；v2 为 238 个 parent、353 个 child；共 41 条 query。
+
+### 验收结果
+
+- A/B 状态：`passed`，`rolloutEligible=true`；当前 alias 仍为 `private_notion_chunks_v2`。
+- v1 -> v2：页面 Recall@1 `0.6154 -> 1.0000`，Recall@3 `0.8462 -> 1.0000`，Recall@5 `0.8974 -> 1.0000`。
+- v1 -> v2：章节 Recall@5 `0.0000 -> 0.7692`，MRR@5 `0.2308 -> 1.0000`，nDCG@5 `0.2034 -> 0.7608`，标题路径准确率 `0 -> 1.0`。
+- 工程指标：parent hydration `1.0`、citation traceability `1.0`、child vector coverage `1.0`、retrieval failures `0`、scope isolation 通过、no-match false positive rate `0`；P50/P95 latency `15.498ms/20.699ms`。
+- Agent 全量 unittest：`195/195`；Notion A/B 定向测试：`26/26`；`npm run type-check`、`npm run harness:check`（7 项通过、0 errors）、shell syntax 和 `git diff --check` 均通过。
+- 脱敏报告位于工作区外 `/private/tmp/notion-parent-child-eval.json`，未写入正文、query、URL、source key 或凭据。
+
+### Gate 状态
+
+- [x] Gate E：独立 v1 baseline、当前 v2 corpus freshness、41 条 paired query、Recall/MRR/nDCG、hydration/citation/vector coverage 和负例门禁通过。
+- [x] Gate E：current alias 未改变，生产 v2 物理索引未 reset，v1 eval 目标无 alias。
+- [x] Gate F：本日志与可复用 refresh/no-match 评测踩坑已更新。
+
+### 下一步
+
+- 本闭环只生成量化证据，不执行新的 alias 切换；保留 v1 eval 作为可复现 baseline，后续简历可使用“真实 9 页、41 query 的同语料 A/B”范围表述。
+
+## 2026-07-26（Stage 13：Notion ES v2 真实重建与生产 alias 切换）
+
+### 今日目标
+
+- 将已完成的 parent-child v2 真实接入当前 Notion 私有检索生产路径，并保留 v1 回滚能力。
+
+### 今日完成
+
+- 启动并验证本地 Elasticsearch 8.15.3 + IK 8.15.3，v2 strict mapping 创建成功。
+- 使用真实 Notion integration 完成全量分页和 parent-child 切分：9 个页面、238 个 parent、353 个 child；child embedding 为 1536 维，parent 无 embedding。
+- 真实 v2 结构校验通过：parent hydration `238/238`，child/parent `parent_id` 集合一致，owner/database scope 通过。
+- 真实 v2 hybrid smoke 通过：child 命中后 parent hydration 成功；错误 owner 返回 0 命中。
+- 通过一次 Elasticsearch `_aliases` 原子请求将 `private_notion_chunks_current` 从 v1 切换到 `private_notion_chunks_v2`；旧 v1 保留，可用 `--target v1` 回滚。
+- Agent 新增 `ELASTICSEARCH_INDEX_VERSION` runtime 配置；当前 `agent-service/.env` 使用 `v2`，默认 factory 真实 smoke 已确认走 v2 parent hydration。
+
+### 验收结果
+
+- 真实 alias：`private_notion_chunks_current -> private_notion_chunks_v2`。
+- 物理索引：v1 保留 `81` 条文档；v2 为 `591` 条文档（`353 child + 238 parent`），均为 green/open。
+- Agent runtime smoke：`index_version=v2`、真实 alias 命中、`hydrated_count=1`。
+- factory/ES 定向测试：23/23 通过；Agent 全量 unittest：192/192 通过。
+- `npm run type-check`、shell syntax、`git diff --check` 已通过；Harness 最终检查待本次文档更新后重跑。
+
+### Gate 状态
+
+- [x] Gate E：真实 Notion fetch、v2 full rebuild、parent/child 结构、1536 维 embedding 和 hydration 通过。
+- [x] Gate E：真实 hybrid 检索、错误 owner 隔离、alias 原子切换和 v2 runtime factory smoke 通过。
+- [x] Gate F：真实数据只记录聚合数量和状态，不记录正文、token、URL 或 source key。
+
+### 下一步
+
+- 观察真实面试复盘分析链路的 citation/报告表现，再进行 v1/v2 paired A/B 召回评测；如发现问题先执行 alias 回滚，不直接删除 v1。
+
+## 2026-07-26（Stage 13：真实 Notion/ES v1-v2 shadow A/B runner）
+
+### 今日目标
+
+- 以真实 Notion/Elasticsearch 私有语料为主，补齐 v1/v2 paired A/B runner、指标门禁和脱敏报告；不修改 current alias。
+
+### 今日完成
+
+- 新增 `app/services/notion_real_eval.py`：真实语料 metadata fingerprint、paired corpus stale 校验、脱敏/合成 heading probe、页面/章节 Recall@1/3/5、MRR、nDCG、标题路径、hydration/citation、延迟和发布门禁。
+- 新增 `evals/run_notion_parent_child_real_eval.py`：显式 `--mode real --reset-v2`，预检 v1 alias、v2 mapping/alias 状态，复用真实 Notion fetch、v1 snapshot 和 v2 isolated rebuild；报告只保留聚合字段。
+- 新增无私密正文的 `evals/notion_chunking_queries.json`，并补齐 runner/指标/CLI/隐私测试；更新 `evals/README.md`。
+- 本次真实命令启动本地 ES profile、bootstrap v1/v2 mapping；current alias 仍只指向 v1。
+
+### 验收结果
+
+- 新增评测与 CLI 测试：11/11 通过；Notion/ES/sync/rebuild 定向测试：61/61 通过；Agent 全量 unittest：191/191 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings；`git diff --check`：通过。
+- 真实 Notion/ES runner 成功读取真实 scope 的聚合元数据：Notion 页面 9 个，v1 chunks 81 个；因页面集合与 v1 snapshot 不一致，按设计输出 `status=stale_corpus` 并停止，未写入 v2、未执行 A/B。
+- 真实 ES 复核：`private_notion_chunks_current` 仍只指向 `private_notion_chunks_v1`；当前 owner/database scope 的 v2 计数为 0。
+- 脱敏报告保存在工作区外 `/private/tmp/notion-parent-child-eval.json`，未写入正文、URL、query 或凭据。
+
+### Gate 状态
+
+- [x] Gate E：真实 Notion/ES 连接、v1 snapshot 读取、v1 stale 检测和 fail-closed 报告通过。
+- [x] Gate E：v2 alias/mapping 预检和 v1 alias 不变性通过。
+- [ ] Gate E：v2 全量重建、parent hydration、真实 paired A/B 和 rollout gate 尚未完成；当前 v1 baseline stale，不能伪造质量指标。
+- [x] Gate F：本日志、评测 README 和可复用踩坑记录已更新。
+
+### 下一步
+
+- 需要先决定如何处理真实 v1 baseline stale：刷新当前 v1 生产 scope 后重跑，或新增独立 v1 shadow baseline 与 v2 做同语料 A/B；两者都不在本闭环自动执行。
+
+## 2026-07-26（Stage 13：Notion ES v2 隔离重建与 alias 发布闭环）
+
+### 今日目标
+
+- 在不影响 v1 生产 alias 的前提下，补齐 v2 parent-child 物理索引重建、结构验收和 alias 原子切换/回滚入口。
+
+### 今日完成
+
+- 新增 `agent-service/app/services/notion_index_rebuild.py`，复用现有 Notion provider、v2 writer 和 embedding provider；重建只写 `private_notion_chunks_v2`，按 owner/database scope reset，禁止清理生产 alias。
+- 重建完成后自动校验 parent/child 数量、`doc_kind`、版本字段、child `search_text`、child embedding、parent 无 embedding 和 parent-child ID 覆盖关系；目标已被 alias 使用时 fail-closed。
+- 新增 `agent-service/scripts/rebuild_notion_index_v2.py` 与 `elasticsearch/rebuild-private-index-v2.sh`，支持显式 `--reset-target`，输出只包含脱敏聚合计数。
+- 新增 `elasticsearch/switch-private-index-alias.sh`，只允许在固定 v1/v2 物理索引间通过一次 `_aliases` 请求原子切换；保留旧索引，支持用 `--target v1` 回滚。
+- 修正 parent-child 模式的无标题页面边界：页面标题作为唯一逻辑 parent 路径并继续生成 `parent-child-v1` child；只有显式 `char-v1` 才走旧固定字符切分，避免 strict v2 mapping 收到不可 hydration 的 legacy child。
+- 未修改 Go、API contract、MySQL schema/migration、前端、公开博客和默认 v1 同步路径。
+
+### 验收结果
+
+- Notion/ES/sync/rebuild 定向测试：61/61 通过。
+- `bash -n`：重建、切换和 v2 bootstrap 脚本通过。
+- 重建与 alias 脚本 `--dry-run`：通过，均确认 alias 未改变。
+- `git diff --check`：通过。
+- 当前环境 Elasticsearch 未启动（localhost:9200 无连接），本闭环未执行真实 Notion fetch、v2 bulk 重建或 alias 切换；真实在线验收待服务和凭据可用后单独执行。
+
+### Gate 状态
+
+- [x] Gate E：v2 scope reset、live-target 防护、parent/child 结构验收和脱敏聚合输出已有离线测试。
+- [x] Gate E：alias 目标白名单、原子 `_aliases` 请求、切换后单目标校验和 v1 回滚入口已实现；dry-run 通过。
+- [ ] Gate E：真实 ES/Notion 全量重建、hydration、owner 隔离、A/B 评测和真实 alias 切换尚未执行。
+- [x] Gate F：本日志、schema、ES README 和 pitfalls 已更新。
+
+### 下一步
+
+- 启动本地 Elasticsearch 并配置 Notion token 后，执行 v2 全量重建和脱敏结构/检索 smoke；通过 A/B 评测后再显式切换 alias，不在未验收时改变生产读取路径。
+
+## 2026-07-26（Stage 13：Notion ES v2 Parent-Child 第二闭环）
+
+### 今日目标
+
+- 在保留现有 v1 生产写入和兼容检索的前提下，补齐 Notion Parent-Child 的 ES v2 mapping、parent/child bulk 契约、v2 版本 stale 校验、child-only 检索和 parent hydration；不切换生产 alias。
+
+### 今日完成
+
+- 增加 `private_notion_chunks_v2` strict mapping 和独立 bootstrap 脚本；只创建/校验 v2 物理索引，不创建或修改 `private_notion_chunks_current`。
+- 保留 v1 writer 默认行为；显式 `index_version=v2` 时要求 parent/child 同批写入，parent 不写 embedding，child 写 `heading_path_text + 正文` 的 `search_text` 和 vector，并保持 child 稳定 ID/citation key。
+- v2 检索只过滤 child，并要求 owner/database scope；命中 child 后通过 `_mget` 批量回填 parent，上下文缺失、越权、ID 不一致或版本过期时整体 fail-closed。
+- v2 snapshot 对缺少 `doc_kind`、`parent_id`、`chunking_version` 或 index version 的旧文档 fail-closed；同步入口默认仍为 `char-v1`，显式 parent-child 同步才传递 parents 和标题路径增强 embedding。
+- 分析上下文使用 hydrated parent，citation 仍使用 child 稳定 source key；`schema.md` 已冻结 v2 字段和 alias rollout 边界。
+
+### 验收结果
+
+- Notion/ES/sync/chunker 定向测试：58/58 通过；分析入口与参考答案测试：24/24 通过。
+- Agent 全量 unittest：177/177 通过。
+- 固定离线评测：7/7 通过；candidate Recall@3、MRR、personal citation precision 均为 1.0，unsupported citation rate 为 0.0。
+- v2 bootstrap `--dry-run`、mapping JSON 解析和 Python mapping parity 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings；`git diff --check` 通过。
+
+### Gate 状态
+
+- [x] Gate E：v2 mapping 字段、parent 无 embedding、child search_text/vector、稳定 ID、owner/database 隔离和 v1 stale 边界通过定向测试。
+- [x] Gate E：v2 child-only 检索、parent hydration 失败降级、snapshot 分页和显式 v2 sync 通过定向测试。
+- [x] Gate F：本日志和可复用踩坑记录已更新。
+
+### 下一步
+
+- 本闭环完成，暂停等待用户确认；物理 v2 全量重建、alias 原子切换、真实 ES/Notion 验收和召回 A/B 评测另开闭环，不在本次扩展。
+
+## 2026-07-25（Stage 13：运行时检索 metrics Day 2）
+
+### 今日目标
+
+- 在不修改面试复盘业务 API、Schema、检索算法和前端的前提下，为 Agent 检索链路增加可自动抓取的低基数 Prometheus 指标。
+
+### 今日完成
+
+- 新增独立 `CollectorRegistry` 和 Counter/Histogram，覆盖 embedding、memory、Notion、简历、候选选择、Rerank、LLM、整场分析和 reference answer/legacy phase。
+- 在 Notion、简历、memory retrieval 和候选选择/Rerank 入口统一接入耗时、状态、错误原因和最终候选计数；指标异常不会穿透业务路径。
+- 增加内部 `/metrics` 端点，返回 Prometheus text exposition format；未加入公开前端 API，也未扩展 `interview_review_run.retrieval_summary`。
+- 通过固定标签白名单约束 source/status/stage/phase/query version/reason，禁止 owner、问题或材料正文、URL、source key、embedding、prompt 和原始异常进入指标。
+
+### 验收结果
+
+- Agent 全量测试：168/168 通过。
+- 固定离线评测：7/7 通过；`candidateRecallAt3=1.0`、`candidateMrr=1.0`、`personalCitationPrecision=1.0`、`unsupportedCitationRate=0.0`。
+- `/metrics` 自动测试：HTTP 200、Prometheus HELP/TYPE 输出和低基数/脱敏断言通过；成功与异常路径计时测试通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：运行时 retrieval requests/errors、阶段耗时、Rerank 状态和 selected candidates 指标已接入。
+- [x] Gate E：analysis/reference answer/legacy 整体耗时、成功路径和异常路径均有自动化覆盖。
+- [x] Gate E：内部 `/metrics` 端点、低基数标签和隐私脱敏测试通过。
+- [x] Gate F：已更新本日志和可复用踩坑记录。
+
+### 下一步
+
+- 本 Day 的自动化闭环完成，暂停等待用户确认；后续如需部署接入，再单独配置 Prometheus 抓取和告警规则，不在本闭环内扩展 Grafana 或线上 A/B。
+
+## 2026-07-25（Stage 13：离线检索质量评测 Day 1）
+
+### 今日目标
+
+- 在不修改生产检索算法、业务 API、Schema 和前端的前提下，为面试复盘固定评测集增加候选召回和最终引用质量指标。
+
+### 今日完成
+
+- 为 4 个合成面试复盘 case 增加离线 `relevant` 标准证据标注；普通技术题、无命中和不可用 case 保持无个人证据标注。
+- 扩展 `run_interview_review_eval.py`，记录 fake retriever 的排序结果，计算 candidate Recall@3、candidate MRR、personal citation precision 和 unsupported citation rate。
+- 增加 source key 格式、重复值、未知来源和非法标注的严格校验；评测报告保留现有断言结果并新增 `quality` 汇总。
+- 更新 eval README，明确质量指标只统计带标准证据标注的离线 case，不进入线上 trace。
+
+### 验收结果
+
+- 固定评测：7/7 通过；4 个带标注 case 的 candidate Recall@3、candidate MRR、personal citation precision 均为 1.0，unsupported citation rate 为 0.0。
+- Agent 定向评测测试：6/6 通过。
+- Agent 全量测试：157/157 通过。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：固定评测集能够自动输出候选 Recall@3、MRR、个人 citation precision 和 unsupported citation rate。
+- [x] Gate E：非法标准证据标注会使评测失败，不会静默生成质量指标。
+- [x] Gate F：已更新本日志和可复用踩坑记录。
+- [ ] Gate E：Prometheus 运行时阶段耗时、错误率和 `/metrics` 端点属于 Day 2，尚未开始。
+
+### 下一步
+
+- 等用户确认本 Day 产出物后，再推进 Day 2 运行时 metrics；不修改现有 `interview_review_run.retrieval_summary` 隐私契约。
+
+## 2026-07-25（Stage 13：Notion Parent-Child Chunker 第一闭环）
+
+### 今日完成
+
+- 将 Notion 切分设计从单层标题 chunk 更新为“标题感知 parent + 段落级 child”：child 用于精确召回，parent 通过 `parent_id` 为后续 LLM 上下文回填保留完整章节。
+- Notion provider 增加 block JSON 递归解析、`has_children`、分页、重复 block/递归深度 fail-closed、table row 和常见 rich text block 规范化。
+- `NotionKnowledgeChunk` 增加标题路径、parent metadata、segment 和 chunking version；页面结构 hash 覆盖 block 类型、层级、标题路径和正文变化。
+- 显式使用 `parent-child-v1` 时，无标题页面以页面标题作为唯一路径并生成 parent/child；只有生产默认的 `char-v1` 入口保留固定字符兼容切分。现有生产同步入口仍显式使用 `char-v1`，未修改 ES mapping/writer/hydration、Go、API/schema、前端和公开博客。
+
+### 验收结果
+
+- Notion 定向测试：32/32 通过。
+- Elasticsearch Notion writer/retriever 测试：21/21 通过。
+- `git diff --check`：通过；`npm run harness:check`：7 项通过，0 errors，0 warnings。
+- Agent 全量 unittest：110 项中 7 个导入错误，均为当前环境缺少既有依赖 `pypdf`；其余测试通过，未发现本闭环业务断言失败。
+- 设计提交：`074a9d2`；实现合并提交：`11f4230`。
+
+### Gate 状态
+
+- [x] Gate E：Notion block 递归、标题栈、parent/child metadata、无标题 fallback、hash/version 和 owner/database 既有边界通过定向测试。
+- [x] Gate F：设计文档、进度日志和可复用踩坑记录已更新。
+- [ ] Gate E：ES parent/child mapping、child-only 检索、parent hydration、alias v2 重建和 A/B 召回评测尚未开始。
+
+### 下一步
+
+- 等用户确认本闭环产出物后，再推进 ES v2 mapping、parent/child bulk 写入和命中后的 parent hydration；不在下一闭环前修改 Go/API/schema。
+
 ## 2026-07-24（Stage 13：长期记忆画像与事件时间线后台收尾）
 
 ### 今日完成

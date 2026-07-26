@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from unittest.mock import patch
 
 
@@ -29,6 +29,7 @@ from app.services.interview_review_llm import (  # noqa: E402
 from app.services.notion_retrieval import (  # noqa: E402
     NotionRetrievalResult,
     NotionSearchHit,
+    dedupe_notion_hits,
 )
 from app.services.resume_retrieval import ResumeChunk, ResumeRetrievalResult  # noqa: E402
 
@@ -57,6 +58,7 @@ class FakeNotionRetriever:
         self.status = spec["status"]
         self.reason = spec.get("reason")
         self.return_all_hits = bool(spec.get("returnAllHits", False))
+        self.observed_hits: list[tuple[NotionSearchHit, ...]] = []
         self.hits = tuple(
             NotionSearchHit(
                 page_id=item["pageId"],
@@ -84,6 +86,7 @@ class FakeNotionRetriever:
         self.events.append("notion")
         if self.status == "hit":
             hits = self.hits if self.return_all_hits else self.hits[:top_k]
+            self.observed_hits.append(tuple(hits))
             return NotionRetrievalResult.hit(hits)
         if self.status == "unavailable":
             return NotionRetrievalResult.unavailable(self.reason or "fixture_unavailable")
@@ -97,6 +100,7 @@ class FakeResumeRetriever:
         self.status = spec["status"]
         self.reason = spec.get("reason")
         self.return_all_chunks = bool(spec.get("returnAllHits", False))
+        self.observed_chunks: list[tuple[ResumeChunk, ...]] = []
         self.chunks = tuple(
             ResumeChunk(
                 owner_id=1,
@@ -122,6 +126,7 @@ class FakeResumeRetriever:
         self.events.append("resume")
         if self.status == "hit":
             chunks = self.chunks if self.return_all_chunks else self.chunks[:top_k]
+            self.observed_chunks.append(tuple(chunks))
             return ResumeRetrievalResult.hit(chunks)
         if self.status == "unavailable":
             return ResumeRetrievalResult.unavailable(self.reason or "fixture_unavailable")
@@ -199,7 +204,39 @@ def load_fixture(path: Path = DEFAULT_FIXTURE_PATH) -> list[dict[str, Any]]:
     cases = payload["cases"]
     if not cases or any(not isinstance(case, dict) for case in cases):
         raise ValueError("fixture cases must be non-empty objects")
+    for case in cases:
+        _validate_relevance_annotation(case)
     return cases
+
+
+def _validate_relevance_annotation(case: Mapping[str, Any]) -> None:
+    """Validate offline-only gold source keys before running an eval case."""
+
+    relevant = case.get("relevant")
+    if relevant is None:
+        return
+    if not isinstance(relevant, Mapping):
+        raise ValueError(f"case {case.get('id', '<unnamed>')} relevant must be an object")
+    unknown_sources = set(relevant) - {"notion", "resume"}
+    if unknown_sources:
+        raise ValueError(
+            f"case {case.get('id', '<unnamed>')} relevant has unknown sources: "
+            f"{sorted(unknown_sources)}"
+        )
+    for source_type, prefix in (("notion", "notion:"), ("resume", "resume:")):
+        values = relevant.get(source_type, [])
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ValueError(
+                f"case {case.get('id', '<unnamed>')} relevant.{source_type} must be a string list"
+            )
+        if len(values) != len(set(values)):
+            raise ValueError(
+                f"case {case.get('id', '<unnamed>')} relevant.{source_type} contains duplicates"
+            )
+        if any(not value.startswith(prefix) or not value[len(prefix):].strip() for value in values):
+            raise ValueError(
+                f"case {case.get('id', '<unnamed>')} relevant.{source_type} has an invalid source key"
+            )
 
 
 def _fixture_settings() -> Any:
@@ -241,6 +278,112 @@ def _observed(response: Any, events: list[str]) -> dict[str, Any]:
             "eventKinds": events,
             "retrievalBeforeLlm": retrieval_before_llm,
         },
+    }
+
+
+def _source_keys(items: Sequence[Any]) -> list[str]:
+    return [item.source_key for item in items]
+
+
+def _first_relevant_rank(ranked_keys: Sequence[str], relevant_keys: set[str]) -> float:
+    for rank, key in enumerate(ranked_keys, start=1):
+        if key in relevant_keys:
+            return 1.0 / rank
+    return 0.0
+
+
+def _quality_case(
+    case: Mapping[str, Any],
+    notion_retriever: FakeNotionRetriever,
+    resume_retriever: FakeResumeRetriever,
+    response: Any,
+) -> dict[str, Any] | None:
+    """Score one labeled case without changing the production analyzer contract."""
+
+    relevant = case.get("relevant")
+    if not relevant:
+        return None
+
+    notion_hits = dedupe_notion_hits(
+        notion_retriever.observed_hits[0] if notion_retriever.observed_hits else (),
+        limit=3,
+    )
+    resume_chunks = (
+        resume_retriever.observed_chunks[0][:3]
+        if resume_retriever.observed_chunks
+        else ()
+    )
+    candidate_by_source = {
+        "notion": _source_keys(notion_hits),
+        "resume": _source_keys(resume_chunks),
+    }
+    recall_values: list[float] = []
+    mrr_values: list[float] = []
+    all_relevant: set[str] = set()
+    for source_type in ("notion", "resume"):
+        relevant_keys = set(relevant.get(source_type, []))
+        if not relevant_keys:
+            continue
+        all_relevant.update(relevant_keys)
+        candidate_keys = candidate_by_source[source_type]
+        recall_values.append(
+            len(relevant_keys.intersection(candidate_keys)) / len(relevant_keys)
+        )
+        mrr_values.append(_first_relevant_rank(candidate_keys, relevant_keys))
+
+    payload = response.model_dump(by_alias=True)
+    personal_citations = [
+        citation["sourceKey"]
+        for citation in payload["citations"]
+        if citation["sourceType"] in {"notion", "resume"}
+    ]
+    unsupported_count = sum(key not in all_relevant for key in personal_citations)
+    citation_precision = (
+        sum(key in all_relevant for key in personal_citations) / len(personal_citations)
+        if personal_citations
+        else 0.0
+    )
+    unsupported_rate = (
+        unsupported_count / len(personal_citations)
+        if personal_citations
+        else 0.0
+    )
+    return {
+        "caseId": case.get("id", "<unnamed>"),
+        "candidateRecallAt3": sum(recall_values) / len(recall_values),
+        "candidateMrr": sum(mrr_values) / len(mrr_values),
+        "personalCitationPrecision": citation_precision,
+        "unsupportedCitationRate": unsupported_rate,
+    }
+
+
+def _aggregate_quality_metrics(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    if not cases:
+        return {
+            "labeledCaseCount": 0,
+            "candidateRecallAt3": None,
+            "candidateMrr": None,
+            "personalCitationPrecision": None,
+            "unsupportedCitationRate": None,
+            "byCase": [],
+        }
+
+    metric_names = (
+        "candidateRecallAt3",
+        "candidateMrr",
+        "personalCitationPrecision",
+        "unsupportedCitationRate",
+    )
+    return {
+        "labeledCaseCount": len(cases),
+        **{
+            metric_name: round(
+                sum(float(case[metric_name]) for case in cases) / len(cases),
+                4,
+            )
+            for metric_name in metric_names
+        },
+        "byCase": [dict(case) for case in cases],
     }
 
 
@@ -290,6 +433,7 @@ def _failure_assertion(path: str, expected: Any, actual: Any, message: str) -> d
 
 def run_cases(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
     failures: list[dict[str, Any]] = []
+    quality_cases: list[dict[str, Any]] = []
     case_list = list(cases)
     for case in case_list:
         case_id = case.get("id", "<unnamed>")
@@ -316,6 +460,10 @@ def run_cases(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
                     )
             if assertion_failures:
                 failures.append({"caseId": case_id, "scenario": scenario, "assertions": assertion_failures})
+            else:
+                quality = _quality_case(case, retriever, resume_retriever, response)
+                if quality is not None:
+                    quality_cases.append(quality)
         except Exception as exc:  # Keep the runner's failure output machine-readable.
             failures.append(
                 {
@@ -338,6 +486,7 @@ def run_cases(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "passed": passed,
         "failed": len(failures),
         "passRate": round(passed / len(case_list), 4) if case_list else 0.0,
+        "quality": _aggregate_quality_metrics(quality_cases),
         "failures": failures,
     }
 
@@ -348,6 +497,7 @@ def _load_failure_summary(exc: Exception) -> dict[str, Any]:
         "passed": 0,
         "failed": 1,
         "passRate": 0.0,
+        "quality": _aggregate_quality_metrics(()),
         "failures": [
             {
                 "caseId": "<fixture>",

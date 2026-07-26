@@ -1,0 +1,86 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+      "analyzer": {
+        "private_notion_zh": {
+          "type": "custom",
+          "tokenizer": "ik_max_word"
+        },
+        "private_notion_search": {
+          "type": "custom",
+          "tokenizer": "ik_smart"
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "owner_id": { "type": "keyword" },
+      "notion_database_id": { "type": "keyword" },
+      "notion_page_id": { "type": "keyword" },
+      "page_id": { "type": "keyword" },
+      "page_title": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search",
+        "fields": { "keyword": { "type": "keyword" } }
+      },
+      "page_url": { "type": "keyword", "index": false },
+      "title": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search"
+      },
+      "url": { "type": "keyword", "index": false },
+      "last_edited_time": { "type": "date" },
+      "content_hash": { "type": "keyword" },
+      "chunk_index": { "type": "integer" },
+      "content": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search"
+      },
+      "text": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search"
+      },
+      "heading_path": { "type": "keyword" },
+      "heading_path_text": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search",
+        "fields": { "keyword": { "type": "keyword" } }
+      },
+      "section_title": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search",
+        "fields": { "keyword": { "type": "keyword" } }
+      },
+      "heading_level": { "type": "integer" },
+      "segment_index": { "type": "integer" },
+      "doc_kind": { "type": "keyword" },
+      "parent_id": { "type": "keyword" },
+      "parent_index": { "type": "integer" },
+      "parent_segment_index": { "type": "integer" },
+      "chunking_version": { "type": "keyword" },
+      "search_text": {
+        "type": "text",
+        "analyzer": "private_notion_zh",
+        "search_analyzer": "private_notion_search"
+      },
+      "embedding": {
+        "type": "dense_vector",
+        "dims": 1536,
+        "index": true,
+        "similarity": "cosine"
+      },
+      "indexed_at": { "type": "date" },
+      "index_version": { "type": "keyword" }
+    }
+  }
+}

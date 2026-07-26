@@ -903,7 +903,7 @@
 ### `private_notion_chunks_v1` / `private_notion_chunks_current`
 
 - **用途**：保存 Notion 专用项目/实习/经历数据库的私有检索分块。ES 是可从 Notion 重建的派生缓存，不是业务真源；MySQL 不保存 chunk 正文。
-- **索引 alias**：写入/读取使用 `private_notion_chunks_current`；实际物理索引使用版本名 `private_notion_chunks_v1`，重建后通过 alias 原子切换。
+- **索引 alias**：写入/读取使用 `private_notion_chunks_current`；实际物理索引使用版本名，当前 alias 已于 2026-07-26 原子切换到 `private_notion_chunks_v2`，旧 `private_notion_chunks_v1` 保留用于回滚。
 - **Elasticsearch 8.x mapping**：
   ```json
   {
@@ -944,7 +944,18 @@
 - **检索约束**：第一版使用 BM25 + dense vector 混合检索，优先采用 ES RRF；返回结果必须再次经过 citation allowlist，模型不能覆盖页面标题和 URL。
 - **同步约束**：页面 `last_edited_time` 或 `content_hash` 变化时，先按 owner/database/page 删除旧 chunk，再 bulk 写入新 chunk；页面删除必须删除其全部 chunk。`index_version` 变化时缓存失效。
 - **降级约束**：ES 或 embedding 不可用时返回 `unavailable` 或使用最近私有索引，不得查询公开 `knowledge_vectors`。
-- **环境变量**：`NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`、`NOTION_TOKEN`、`ELASTICSEARCH_URL`、`ELASTICSEARCH_API_KEY`、`ELASTICSEARCH_INDEX_ALIAS` 和 embedding provider 配置。当前用户确认的候选 database ID 由本地环境变量注入，不写入仓库。
+- **环境变量**：`NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID`、`NOTION_TOKEN`、`ELASTICSEARCH_URL`、`ELASTICSEARCH_API_KEY`、`ELASTICSEARCH_INDEX_ALIAS`、`ELASTICSEARCH_INDEX_VERSION` 和 embedding provider 配置。`ELASTICSEARCH_INDEX_VERSION` 默认为 `v1` 兼容旧环境；当前本地生产 runtime 设置为 `v2`。当前用户确认的候选 database ID 由本地环境变量注入，不写入仓库。
+
+### `private_notion_chunks_v2`（Stage 13 Parent-Child 派生索引）
+
+- **状态**：✅ Parent-Child v2 mapping 已冻结并于 2026-07-26 完成真实重建；当前 `private_notion_chunks_current` alias 已切换到 v2。
+- **物理索引**：`private_notion_chunks_v2`；真实重建为 9 页面、591 文档（238 parent、353 child），旧版 `private_notion_chunks_v1` 保留用于回滚。
+- **版本字段**：新版文档统一使用 `chunking_version = 'parent-child-v1'` 和 `index_version = 'v2'`。
+- **文档类型**：`doc_kind = 'parent'` 保存章节完整上下文，不写 embedding；`doc_kind = 'child'` 保存精确检索片段，必须带 `parent_id`，只有 child 写入 embedding。
+- **新增字段**：`heading_path keyword[]`、`heading_path_text text + keyword`、`section_title text + keyword`、`heading_level integer`、`segment_index integer`、`doc_kind keyword`、`parent_id keyword`、`parent_index integer`、`parent_segment_index integer`、`chunking_version keyword`、`search_text text`。
+- **检索约束**：BM25 和 kNN 必须同时过滤 `owner_id + notion_database_id + doc_kind=child`；命中 child 后使用同一 scope 的 `_mget` 按 `parent_id` 批量回填 parent，任一 parent 缺失、越权或版本错误时整次检索返回 `unavailable`。
+- **ID 约束**：child 继续使用 `interview-notion:<owner>:<database>:<page>:<chunk_index>`；parent 使用 `interview-notion-parent:<owner>:<database>:<page>:<parent_index>:<parent_segment_index>`，服务端生成且不可由模型覆盖。
+- **关联产物**：`elasticsearch/index-mapping-v2.json`、`elasticsearch/bootstrap-private-index-v2.sh`、`elasticsearch/rebuild-private-index-v2.sh`、`elasticsearch/switch-private-index-alias.sh`、`agent-service/scripts/rebuild_notion_index_v2.py`，以及 Agent v2 writer/retriever/snapshot/rebuild 自动化测试。
 
 ## 变更记录
 

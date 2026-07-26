@@ -53,6 +53,14 @@ from app.services.interview_rerank import (
     build_interview_reranker,
     select_candidates,
 )
+from app.services.metrics import (
+    measure_analysis,
+    measure_stage,
+    observe_retrieval,
+    observe_retrieval_error,
+    observe_rerank,
+    observe_selected_candidates,
+)
 from app.services.interview_review_llm import (
     INTERVIEW_REVIEW_LLM_VERSION,
     InterviewReviewLLM,
@@ -212,12 +220,96 @@ def _merge_memory_contexts(contexts: Sequence[InterviewReviewMemoryContext]) -> 
 
 def _query_embedding(provider: TextEmbeddingProvider, query: str) -> Sequence[float] | None:
     try:
-        embeddings = provider.embed((query,))
-        if len(embeddings) != 1:
-            return None
-        return embeddings[0]
+        with measure_stage("embedding", "internal"):
+            embeddings = provider.embed((query,))
+            if len(embeddings) != 1:
+                return None
+            return embeddings[0]
     except Exception:
+        observe_retrieval_error("internal", "embedding_unavailable")
         return None
+
+
+def _record_retrieval_result(source: str, result: object) -> None:
+    status = str(getattr(result, "status", "unavailable"))
+    observe_retrieval(source, status, RETRIEVAL_QUERY_VERSION)
+    if status == "unavailable":
+        reason = str(getattr(result, "reason", ""))
+        normalized_reason = "invalid_response" if reason.startswith(("invalid_", "missing_")) else "unknown"
+        observe_retrieval_error(source, normalized_reason)
+
+
+def _retrieve_notion(
+    retriever: NotionRetriever,
+    *,
+    owner_id: int,
+    notion_database_id: str,
+    query: str,
+    query_embedding: Sequence[float] | None,
+    top_k: int,
+) -> NotionRetrievalResult:
+    try:
+        with measure_stage("notion", "notion"):
+            result = retriever.search(
+                owner_id=owner_id,
+                notion_database_id=notion_database_id,
+                query=query,
+                top_k=top_k,
+                query_embedding=query_embedding,
+            )
+    except Exception:
+        observe_retrieval("notion", "unavailable", RETRIEVAL_QUERY_VERSION)
+        observe_retrieval_error("notion", "exception")
+        raise
+    _record_retrieval_result("notion", result)
+    return result
+
+
+def _retrieve_resume(
+    retriever: ResumeRetriever,
+    *,
+    owner_id: int,
+    query: str,
+    query_embedding: Sequence[float] | None,
+    top_k: int,
+) -> ResumeRetrievalResult:
+    try:
+        with measure_stage("resume", "resume"):
+            result = retriever.search(
+                owner_id=owner_id,
+                query=query,
+                top_k=top_k,
+                query_embedding=query_embedding,
+            )
+    except Exception:
+        observe_retrieval("resume", "unavailable", RETRIEVAL_QUERY_VERSION)
+        observe_retrieval_error("resume", "exception")
+        raise
+    _record_retrieval_result("resume", result)
+    return result
+
+
+def _retrieve_memory(
+    retriever: InterviewMemoryRetriever,
+    *,
+    owner_id: int,
+    query: str,
+    query_embedding: Sequence[float] | None,
+) -> MemoryRetrieveResult:
+    try:
+        with measure_stage("memory", "memory"):
+            result = retriever.retrieve(
+                owner_id=owner_id,
+                query=query,
+                top_k=5,
+                query_embedding=query_embedding,
+            )
+    except Exception:
+        observe_retrieval("memory", "unavailable", RETRIEVAL_QUERY_VERSION)
+        observe_retrieval_error("memory", "exception")
+        raise
+    _record_retrieval_result("memory", result)
+    return result
 
 
 def _build_retrieval_query(
@@ -298,6 +390,40 @@ def _build_rerank_candidates(
             )
         )
     return tuple(candidates)
+
+
+def _select_retrieval_candidates_with_metrics(
+    notion_hits: Sequence[NotionSearchHit],
+    resume_chunks: Sequence[ResumeChunk],
+) -> tuple[tuple[NotionSearchHit, ...], tuple[ResumeChunk, ...]]:
+    with measure_stage("candidate_selection", "internal"):
+        return _select_retrieval_candidates(notion_hits, resume_chunks)
+
+
+def _select_candidates_with_metrics(
+    candidates: Sequence[RerankCandidate],
+    *,
+    reranker: InterviewReranker | None,
+    rerank_threshold: float,
+    deterministic_threshold: float,
+):
+    with measure_stage("rerank", "internal"):
+        selection = select_candidates(
+            candidates,
+            reranker=reranker,
+            rerank_threshold=rerank_threshold,
+            deterministic_threshold=deterministic_threshold,
+        )
+    observe_rerank(selection.status)
+    return selection
+
+
+def _record_selected_candidates(
+    notion_hits: Sequence[NotionSearchHit],
+    resume_chunks: Sequence[ResumeChunk],
+) -> None:
+    observe_selected_candidates("notion", len(notion_hits))
+    observe_selected_candidates("resume", len(resume_chunks))
 
 
 def _aggregate_rerank_status(statuses: Sequence[str]) -> str:
@@ -502,6 +628,7 @@ def _format_report_markdown(
     return "\n".join(lines).strip() + "\n"
 
 
+@measure_analysis("analysis")
 def analyze_interview_review(
     request: InterviewAnalyzeRequest,
     *,
@@ -546,10 +673,10 @@ def analyze_interview_review(
         memory_result: MemoryRetrieveResult | None = None
         if memory_retriever is not None:
             try:
-                memory_result = memory_retriever.retrieve(
+                memory_result = _retrieve_memory(
+                    memory_retriever,
                     owner_id=request.owner_id,
                     query=query,
-                    top_k=5,
                     query_embedding=query_embedding,
                 )
             except Exception:
@@ -559,14 +686,16 @@ def analyze_interview_review(
                     source="none",
                 )
         memory_contexts.append(_memory_context_from_result(memory_result))
-        notion_result = retriever.search(
+        notion_result = _retrieve_notion(
+            retriever,
             owner_id=request.owner_id,
             notion_database_id=settings.notion_interview_knowledge_database_id,
             query=query,
             top_k=3,
             query_embedding=query_embedding,
         )
-        resume_result = resume_retriever.search(
+        resume_result = _retrieve_resume(
+            resume_retriever,
             owner_id=request.owner_id,
             query=query,
             top_k=3,
@@ -581,12 +710,12 @@ def analyze_interview_review(
 
         retrieval_status = _retrieval_status(notion_result, resume_result)
         use_personal_evidence = _personal_evidence_allowed(item.question_type)
-        notion_hits, resume_chunks = _select_retrieval_candidates(
+        notion_hits, resume_chunks = _select_retrieval_candidates_with_metrics(
             notion_result.hits,
             resume_result.chunks,
         )
         if use_personal_evidence:
-            rerank_selection = select_candidates(
+            rerank_selection = _select_candidates_with_metrics(
                 _build_rerank_candidates(notion_hits, resume_chunks),
                 reranker=reranker,
                 rerank_threshold=getattr(settings, "interview_rerank_threshold", 0.65),
@@ -607,11 +736,16 @@ def analyze_interview_review(
                 retrieval_status = "hit" if notion_hits or resume_chunks else "no_match"
         else:
             rerank_statuses.append("not_needed")
+            observe_rerank("not_needed")
         notion_statuses.append(notion_result.status)
         resume_statuses.append(resume_result.status)
         if use_personal_evidence:
             notion_selected_count += len(notion_hits)
             resume_selected_count += len(resume_chunks)
+        _record_selected_candidates(
+            notion_hits if use_personal_evidence else (),
+            resume_chunks if use_personal_evidence else (),
+        )
 
         answer_key = f"answer:question:{item.question_id}"
         resume_keys = tuple(chunk.source_key for chunk in resume_chunks) if use_personal_evidence else ()
@@ -649,7 +783,7 @@ def analyze_interview_review(
                 "sourceKey": hit.source_key,
                 "sourceType": "notion",
                 "sourceTitle": hit.title,
-                "content": hit.content,
+                "content": hit.context_content,
             })
         personal_status = "supported" if use_personal_evidence and retrieval_status == "hit" else "missing"
         evidence_usage = "used" if use_personal_evidence and retrieval_status == "hit" else ("discarded" if not use_personal_evidence else "not_applicable")
@@ -680,7 +814,8 @@ def analyze_interview_review(
         memory_context=_merge_memory_contexts(memory_contexts),
     )
     try:
-        generated = review_llm.analyze(llm_context)
+        with measure_stage("llm", "internal"):
+            generated = review_llm.analyze(llm_context)
     except ValueError:
         # The API layer converts this into a failed/analysis session. Do not
         # silently replace a real model failure with deterministic scores.
@@ -746,6 +881,7 @@ def analyze_interview_review(
     )
 
 
+@measure_analysis("legacy")
 def _analyze_interview_review_deterministic_legacy(
     request: InterviewAnalyzeRequest,
     *,
@@ -782,27 +918,30 @@ def _analyze_interview_review_deterministic_legacy(
             question_type=item.question_type,
         )
         query_embedding = _query_embedding(embedding_provider, query)
-        result = retriever.search(
+        result = _retrieve_notion(
+            retriever,
             owner_id=request.owner_id,
             notion_database_id=settings.notion_interview_knowledge_database_id,
             query=query,
             top_k=3,
             query_embedding=query_embedding,
         )
-        resume_result = resume_retriever.search(
+        resume_result = _retrieve_resume(
+            resume_retriever,
             owner_id=request.owner_id,
             query=query,
             top_k=3,
             query_embedding=query_embedding,
         )
         notion_unavailable = notion_unavailable or result.status == "unavailable"
-        notion_hits, resume_chunks = _select_retrieval_candidates(result.hits, resume_result.chunks)
+        notion_hits, resume_chunks = _select_retrieval_candidates_with_metrics(result.hits, resume_result.chunks)
         retrieval_status = _retrieval_status(result, resume_result)
         status_counts[retrieval_status] += 1
         notion_statuses.append(result.status)
         resume_statuses.append(resume_result.status)
         notion_selected_count += len(notion_hits)
         resume_selected_count += len(resume_chunks)
+        _record_selected_candidates(notion_hits, resume_chunks)
         answer_key = f"answer:question:{item.question_id}"
         resume_keys = tuple(chunk.source_key for chunk in resume_chunks)
         resume_titles = {
@@ -929,6 +1068,7 @@ def _reference_answer_text(request: InterviewReferenceAnswerRequest, *, has_noti
     )
 
 
+@measure_analysis("reference_answer")
 def generate_reference_answer(
     request: InterviewReferenceAnswerRequest,
     *,
@@ -951,24 +1091,26 @@ def generate_reference_answer(
         question_type="",
     )
     query_embedding = _query_embedding(embedding_provider, query)
-    retrieval = retriever.search(
+    retrieval = _retrieve_notion(
+        retriever,
         owner_id=request.owner_id,
         notion_database_id=settings.notion_interview_knowledge_database_id,
         query=query,
         top_k=3,
         query_embedding=query_embedding,
     )
-    resume_retrieval = resume_retriever.search(
+    resume_retrieval = _retrieve_resume(
+        resume_retriever,
         owner_id=request.owner_id,
         query=query,
         top_k=3,
         query_embedding=query_embedding,
     )
-    notion_hits, resume_chunks = _select_retrieval_candidates(
+    notion_hits, resume_chunks = _select_retrieval_candidates_with_metrics(
         retrieval.hits,
         resume_retrieval.chunks,
     )
-    rerank_selection = select_candidates(
+    rerank_selection = _select_candidates_with_metrics(
         _build_rerank_candidates(notion_hits, resume_chunks),
         reranker=reranker,
         rerank_threshold=getattr(settings, "interview_rerank_threshold", 0.65),
@@ -984,6 +1126,7 @@ def generate_reference_answer(
         for candidate in rerank_selection.selected
         if candidate.source_type == "resume"
     )
+    _record_selected_candidates(notion_hits, resume_chunks)
     retrieval_status = (
         "unavailable"
         if retrieval.status == "unavailable" or resume_retrieval.status == "unavailable"

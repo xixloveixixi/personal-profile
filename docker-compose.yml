@@ -77,6 +77,7 @@ services:
       ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
       ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
       ELASTICSEARCH_INDEX_ALIAS: ${ELASTICSEARCH_INDEX_ALIAS:-private_notion_chunks_current}
+      ELASTICSEARCH_INDEX_VERSION: ${ELASTICSEARCH_INDEX_VERSION:-v1}
     depends_on:
       mysql:
         condition: service_healthy

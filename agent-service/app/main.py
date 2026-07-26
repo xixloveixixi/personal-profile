@@ -2,11 +2,13 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from app.config import get_settings
 from app.api.chat import router as chat_router
 from app.api.generate import router as generate_router
 from app.api.interview_review import router as interview_review_router
+from app.services.metrics import render_metrics
 
 settings = get_settings()
 
@@ -35,3 +37,10 @@ app.include_router(interview_review_router, tags=["interview-review-internal"])
 async def health_check():
     """Health check endpoint."""
     return {"status": "ok", "service": "agent-service"}
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    """Expose low-cardinality metrics for an internal Prometheus scraper."""
+    payload, content_type = render_metrics()
+    return Response(content=payload, media_type=content_type)

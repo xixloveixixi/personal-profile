@@ -296,7 +296,7 @@ class HeadingParentChildTests(unittest.TestCase):
         )
         self.assertTrue(all(chunk.chunking_version == "parent-child-v1" for chunk in result.chunks))
 
-    def test_no_heading_uses_title_parent_and_char_v1_children(self):
+    def test_no_heading_uses_title_parent_and_parent_child_children(self):
         page = NotionPageRecord(
             owner_id=1,
             notion_database_id="db-private",
@@ -315,7 +315,7 @@ class HeadingParentChildTests(unittest.TestCase):
         self.assertEqual(len(result.parents), 1)
         self.assertEqual(result.parents[0].heading_path, ("Plain page",))
         self.assertEqual([chunk.content for chunk in result.chunks], ["abc", "def"])
-        self.assertTrue(all(chunk.chunking_version == "char-v1" for chunk in result.chunks))
+        self.assertTrue(all(chunk.chunking_version == "parent-child-v1" for chunk in result.chunks))
         self.assertTrue(all(chunk.parent_id == result.parents[0].parent_id for chunk in result.chunks))
 
     def test_long_parent_splits_at_body_boundaries_then_child_segments(self):

@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     elasticsearch_url: str = ""
     elasticsearch_api_key: str = ""
     elasticsearch_index_alias: str = "private_notion_chunks_current"
+    elasticsearch_index_version: str = "v1"
     embedding_provider: str = "local_deterministic"
     resume_storage_root: str = "storage/resumes"
     resume_vector_db_path: str = "storage/memory_vectors.sqlite3"

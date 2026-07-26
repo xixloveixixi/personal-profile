@@ -1,5 +1,203 @@
 # 研发 Harness 踩坑记录
 
+## 2026-07-26：真实 A/B 的 baseline refresh 与 no-match 语义
+
+独立 v1 eval baseline bulk 写入后，Elasticsearch 可能在短时间内仍返回旧的 scope 数量。若验证只检查“查询成功”，报告可能把 `0` 文档误记为成功，随后又在检索阶段看到新文档，造成报告计数与实际结果不一致。
+
+- v1 eval rebuild 必须把预期写入数量带入验证，数量不一致时短暂重试；同时验证所有文档都有 v1 embedding。
+- v2 已在线时，A/B 不应 reset 当前 v2；应从当前 Notion 规划出的 parent-child chunk metadata 与 v2 child snapshot 比较 page set、编辑时间、chunk set 和 hash。
+
+混合检索的 kNN 分支对任意合法 query vector 都会返回最近邻，因此 no-match query 如果仍生成 embedding，会稳定产生 false positive。这不能直接解释为 lexical/业务误命中。
+
+- no-match 边界评测使用同一 retriever 的 lexical-only 请求，单独检验词法 gate；hybrid 质量 query 继续使用同一 embedding 和 hybrid 路径。
+- 报告必须明确 no-match 指标的请求模式，不能把 lexical-only 结果宣称为完整 hybrid no-match 召回率。
+
+## 2026-07-26：真实 A/B 先校验 baseline freshness
+
+### 场景
+
+真实 Notion 页面集合可能在上次 v1 同步后发生新增、删除或编辑。若直接把当前 v1 alias 与新建 v2 结果计算成 paired Recall/MRR，两个版本实际不是同一语料，指标 delta 没有解释意义。
+
+### 解决方案
+
+- 在任何 v2 reset 或 A/B 查询前，从真实 Notion 和 v1 snapshot 分别计算页面集合、编辑时间和内容 hash 的 metadata fingerprint。
+- page set、last edited time 或 content hash 不一致时输出 `stale_corpus`，停止重建和 A/B；不通过参数绕过 stale 检查。
+- 保留 current alias 指向 v1，并把刷新 v1 或建立独立 v1 shadow baseline 作为新的高影响决策。
+
+### 下次如何避免
+
+将“真实源读取 → v1 baseline freshness → v2 rebuild → hydration → A/B”作为固定顺序；不能把当前 alias 的存在误认为它与真实 Notion 已经同步。
+
+## 2026-07-26：v2 重建目标必须先脱离生产 alias
+
+### 场景
+
+全量重建需要清理目标 scope 的旧文档。如果目标物理索引已经被 `private_notion_chunks_current` 使用，reset 过程会让线上检索在 bulk 完成前暴露空或不完整数据。
+
+### 解决方案
+
+- 重建 CLI 在目标索引被当前 alias 指向时直接 fail-closed。
+- 只有传入显式 `--reset-target` 才允许清理已存在的 v2 scope，并且 delete-by-query 始终带 `owner_id + notion_database_id`。
+- 重建完成后先做 parent/child、版本、embedding 和 scope 校验，再由独立脚本使用一次 `_aliases` 请求切换；旧 v1 索引不自动删除。
+
+### 下次如何避免
+
+将“重建目标不在线 → scope reset → 结构验收 → A/B smoke → alias 原子切换”作为固定顺序；不要把 alias 切换隐含在同步或 bootstrap 命令中。
+
+## 2026-07-26：无标题页面也必须遵守 parent-child 写入契约
+
+### 场景
+
+旧兼容逻辑把无标题页面降级为 `char-v1` child。若全量重建直接把这些结果送入 strict v2 mapping，writer 会拒绝缺少 parent-child 版本契约的文档，导致整批重建失败。
+
+### 解决方案
+
+显式 `parent-child-v1` 模式下使用页面标题作为唯一 heading path，生成完整 parent/child；只有显式 `char-v1` 同步才保留固定字符切分。这样空标题页面仍可被 v2 检索和 hydration 覆盖。
+
+### 下次如何避免
+
+切分版本和物理 mapping 必须一一对应；对无标题、空正文页面分别测试，不能把兼容 fallback 混入 strict v2 bulk。
+
+## 2026-07-26：Bash strict mode 下空参数数组仍会失败
+
+### 场景
+
+重建包装脚本使用 `set -u`，在没有传 `--reset-target` 时展开空数组，导致 v2 bootstrap 成功后、Python 重建命令启动前退出。
+
+### 解决方案
+
+按有参数和无参数分别构造完整命令数组，再统一执行；不要在 `set -u` 下展开可能为空的数组。
+
+### 下次如何避免
+
+对脚本的默认路径、显式 reset 路径和非法参数路径分别执行 dry-run 或真实前置检查。
+
+## 2026-07-26：ES 验证查询不要默认按 `_id` 排序
+
+### 场景
+
+重建后的聚合验证只需要读取 scope 内全部文档，却使用了 `_id` 排序。当前 Elasticsearch mapping 对 `_id` 排序不兼容，查询返回 `all shards failed`，导致已成功写入的 v2 被误判为验证不可用。
+
+### 解决方案
+
+验证查询移除不必要的 `_id` sort；通过 `track_total_hits` 和固定上限校验返回数量，结构校验不依赖文档顺序。
+
+### 下次如何避免
+
+对 Elasticsearch 验证请求单独执行真实 mapping smoke，不要只依赖 fake transport；排序字段必须是明确的 keyword/integer 字段。
+
+## 2026-07-26：ES bulk 后验证要考虑 refresh 窗口
+
+### 场景
+
+Elasticsearch bulk 成功响应不代表文档已经立即出现在普通 search 的 near-real-time reader 中。重建命令在 bulk 后立即做 parent/child 集合校验时，可能暂时看到不完整的集合。
+
+### 解决方案
+
+重建仍以校验为准，但对 parent-child scope mismatch、child embedding 暂不可见和验证 transport 短暂失败做有限次数轮询；永久结构错误仍立即 fail-closed。
+
+### 下次如何避免
+
+真实索引 smoke 必须覆盖“bulk 返回成功 → refresh 后可检索”的时序，不要把单次立即 search 当作强一致读取。
+
+## 2026-07-25：并行 dirty worktree 合并前必须按文件审查
+
+### 场景
+
+隔离 worktree 的 ES v2 实现与主工作区已有的 parent hydration 改动同时存在时，多个同名文件都可能有未提交内容。直接 merge 会覆盖用户或并行任务的实现，且很难区分版本兼容边界。
+
+### 解决方案
+
+- 合并前分别检查主工作区和 worktree 的 `git status`、文件级 diff 与测试 fixture，不用整文件复制或强制 checkout。
+- 保留主工作区已有的 v1/v2 兼容和 hydration，只把缺失的 mapping、版本 stale 校验和定向测试按现有接口整合。
+- 生产 writer 默认保持 v1，v2 必须通过显式 `index_version` 和 parent/child batch 开启；这样可以避免默认 char-v1 同步误写新 mapping。
+
+### 下次如何避免
+
+任务提示中明确“只改哪些文件”和“主工作区已有改动不可覆盖”；subagent 完成或关闭后再次检查 worktree，避免把延迟落盘的 diff 当成没有产出。
+
+## 2026-07-26：Parent-Child v2 必须与生产 alias 隔离 rollout
+
+### 场景
+
+Parent 文档和 child 文档共用 v2 物理索引，但旧 `private_notion_chunks_current` 仍使用 char-v1 mapping。若直接把 parent 字段写入旧 alias，strict mapping 会失败；若先切 alias 再重建，hydration 或 owner 隔离问题会直接影响线上检索。
+
+### 解决方案
+
+- v2 只允许写入固定物理索引 `private_notion_chunks_v2`，不允许用 `index_version=v2` 指向生产 alias。
+- bootstrap 脚本只创建/校验 v2 mapping，不执行 alias 切换；旧 char-v1 writer 和默认同步入口保持不变。
+- 完成 child-only 检索、parent hydration、scope 负例和脱敏 A/B 证据后，才单独设计 alias 原子切换与回滚。
+
+### 下次如何避免
+
+索引 schema 变更统一采用“新物理索引 → 脱敏重建 → 隔离与质量验收 → 原子 alias 切换 → 保留旧索引回滚”的顺序，不把 mapping 静态检查当作线上迁移完成。
+
+## 2026-07-26：Parent hydration 失败必须整次检索 fail-closed
+
+### 场景
+
+child 命中但 parent 缺失、scope 不一致或 chunking version 过期时，如果继续把 child 当完整上下文交给 LLM，模型可能基于不完整章节生成个人证据，破坏 citation 与事实边界。
+
+### 解决方案
+
+- v2 检索只解析 `doc_kind=child`，并要求 child 带稳定 `parent_id`。
+- 命中后通过同一 owner/database scope 的 `_mget` 批量回填 parent；任一 parent 缺失、越权、ID 不一致或版本错误，整体返回 `unavailable`。
+- child 正文继续保留为 citation/排序依据，hydrated parent 只作为模型上下文，不改变 source key。
+
+### 下次如何避免
+
+任何 parent/child RAG 读取都要同时测试成功、缺 parent、跨 owner、跨 database、错误 doc_kind 和过期版本，不能只验证 happy path。
+
+## 2026-07-25：虚拟环境 pip 与测试解释器可能不是同一个 Python
+
+### 场景
+
+项目 `.venv/bin/pip` 指向 Python 3.14，而实际测试使用的 `.venv/bin/python` 是 Python 3.9。依赖用 `pip` 安装后，测试解释器仍然可能报告模块缺失或加载到另一份 site-packages。
+
+### 解决方案
+
+- 先分别检查 `.venv/bin/pip --version` 和 `.venv/bin/python --version`，不要假设二者指向同一运行时。
+- 给测试环境安装依赖时统一使用 `.venv/bin/python -m pip install ...`，验证也统一使用 `.venv/bin/python`。
+- 用 `PYTHONDONTWRITEBYTECODE=1` 运行全量测试，避免系统 Python 3.9 的 pyc 写入权限干扰结果。
+
+### 下次如何避免
+
+任何新增 Python 依赖先用“测试解释器 `python -m pip` 安装 → 同一解释器 import/全量测试”完成闭环；不要直接调用环境中版本来源不明的 `pip`。
+
+## 2026-07-25：离线质量指标必须绑定标准证据标注
+
+### 场景
+
+固定评测原先只有状态和 citation 断言，`hit` 只能证明检索返回了结果，不能证明候选真的与面试题相关。
+
+### 解决方案
+
+- 只对带 `relevant.notion` / `relevant.resume` 标注的合成 case 计算 Recall@K、MRR 和 citation precision。
+- 普通技术题、no-match 和 unavailable case 仍保留行为回归，但不参与个人证据质量聚合。
+- 标注在加载阶段校验来源前缀、重复值和未知来源，错误标注直接让评测失败。
+- 线上 trace 继续只保存脱敏计数，不写入标准答案、source key 或正文。
+
+### 下次如何避免
+
+新增检索评测 case 时，先决定它是否有可验证的相关个人证据；没有标准答案时只添加行为断言，不把 `hit` 直接解释成 Recall。
+
+## 2026-07-25：Parent-Child 切分应先隔离数据模型与 ES hydration
+
+### 场景
+
+Parent-Child 不只是把一个 chunk 拆成两个字符串，还同时涉及 Notion block 解析、parent/child ID、embedding 文本、ES mapping、命中后的 parent 回填和 citation 兼容。如果一次把这些层全部改动，失败时很难判断是切分、索引还是上下文组装导致的。
+
+### 解决方案
+
+- 第一闭环只实现 Notion block 递归解析、parent/child 数据模型、确定性 chunker 和单元测试。
+- 第二闭环再实现 ES `doc_kind=parent/child`、child-only 检索和 parent hydration。
+- child 继续使用 `notion:<page_id>:<chunk_index>` source key，parent 只负责上下文，不让模型自行生成 citation 元数据。
+- 先验证 parent/child 结构和 hash/version，再进行 v2 alias 重建与 A/B 评测。
+
+### 下次如何避免
+
+设计 Parent-Child RAG 时先拆成“解析/切分 → 索引/回填 → 评测”三个可验收闭环，不要把新增索引字段和切分算法放进同一个未验证提交。
+
 ## 2026-07-24：delegated worktree 在线验收不能假设运行时依赖齐全
 
 ### 场景

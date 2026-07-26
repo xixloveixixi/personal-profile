@@ -3,13 +3,14 @@ import unittest
 from app.services.elasticsearch_notion_index import IndexWriteResult
 from app.services.notion_index_sync import sync_private_notion_index
 from app.services.notion_retrieval import (
+    NotionBlock,
     NotionKnowledgeChunk,
     NotionPageFetchResult,
     NotionPageRecord,
 )
 
 
-def page(page_id="page-1", content="消息平台", owner_id=1, database_id="db-private", content_hash="hash-1"):
+def page(page_id="page-1", content="消息平台", owner_id=1, database_id="db-private", content_hash="hash-1", blocks=()):
     return NotionPageRecord(
         owner_id=owner_id,
         notion_database_id=database_id,
@@ -19,6 +20,7 @@ def page(page_id="page-1", content="消息平台", owner_id=1, database_id="db-p
         last_edited_time="2026-07-20T00:00:00Z",
         content=content,
         content_hash=content_hash,
+        blocks=tuple(blocks),
     )
 
 
@@ -52,8 +54,8 @@ class FakeWriter:
         self.error = error
         self.calls = []
 
-    def write(self, chunks, *, embeddings=None, deleted_page_ids=()):
-        self.calls.append((tuple(chunks), embeddings, tuple(deleted_page_ids)))
+    def write(self, chunks, *, parents=(), embeddings=None, deleted_page_ids=()):
+        self.calls.append((tuple(chunks), embeddings, tuple(deleted_page_ids), tuple(parents)))
         if self.error:
             raise self.error
         return self.result
@@ -267,3 +269,42 @@ class NotionIndexSyncTests(unittest.TestCase):
         self.assertEqual(result.deleted_page_ids, ("page-stable",))
         self.assertEqual(writer.calls[0][0], ())
         self.assertEqual(writer.calls[0][2], ("page-stable",))
+
+    def test_parent_child_sync_passes_parents_and_heading_enhanced_embeddings(self):
+        source = FakeSource(
+            NotionPageFetchResult.available(
+                [
+                    page(
+                        content="架构设计正文",
+                        blocks=(
+                            NotionBlock("heading", "heading_1", "消息平台重构"),
+                            NotionBlock("section", "heading_2", "架构设计"),
+                            NotionBlock("body", "paragraph", "幂等和失败补偿"),
+                        ),
+                    )
+                ]
+            )
+        )
+        writer = FakeWriter(IndexWriteResult(indexed_count=2))
+        embedder = FakeEmbedder()
+
+        result = sync_private_notion_index(
+            source=source,
+            writer=writer,
+            owner_id=1,
+            notion_database_id="db-private",
+            embedding_provider=embedder,
+            chunking_version="parent-child-v1",
+        )
+
+        self.assertEqual(result.status, "synced")
+        self.assertEqual(len(writer.calls[0][0]), 1)
+        self.assertEqual(len(writer.calls[0][3]), 1)
+        self.assertEqual(
+            embedder.calls,
+            [("Title page-1 > 消息平台重构 > 架构设计\n幂等和失败补偿",)],
+        )
+        self.assertEqual(
+            writer.calls[0][0][0].parent_id,
+            writer.calls[0][3][0].parent_id,
+        )

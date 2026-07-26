@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "datasetVersion": "notion-chunking-v1",
+  "probes": [
+    {
+      "kind": "page_title",
+      "maxQueries": 10
+    },
+    {
+      "kind": "heading_path",
+      "maxQueries": 20
+    },
+    {
+      "kind": "section_title",
+      "maxQueries": 10
+    },
+    {
+      "kind": "no_match",
+      "maxQueries": 2
+    }
+  ]
+}

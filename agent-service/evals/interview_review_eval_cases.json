@@ -22,6 +22,10 @@
           }
         ]
       },
+      "relevant": {
+        "notion": ["notion:page-project:0"],
+        "resume": []
+      },
       "retrieval": {
         "notion": {
           "status": "hit",
@@ -74,6 +78,10 @@
             "questionTypeSource": "model"
           }
         ]
+      },
+      "relevant": {
+        "notion": [],
+        "resume": ["resume:resume-v1:0"]
       },
       "retrieval": {
         "notion": {
@@ -183,6 +191,10 @@
           }
         ]
       },
+      "relevant": {
+        "notion": ["notion:page-project:0"],
+        "resume": ["resume:resume-v1:0"]
+      },
       "retrieval": {
         "notion": {
           "status": "hit",
@@ -241,6 +253,18 @@
             "questionType": "mixed",
             "questionTypeSource": "user"
           }
+        ]
+      },
+      "relevant": {
+        "notion": [
+          "notion:page-alpha:0",
+          "notion:page-beta:0",
+          "notion:page-gamma:0"
+        ],
+        "resume": [
+          "resume:resume-v1:0",
+          "resume:resume-v1:1",
+          "resume:resume-v1:2"
         ]
       },
       "retrieval": {

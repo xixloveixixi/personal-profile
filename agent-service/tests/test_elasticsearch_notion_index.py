@@ -4,9 +4,11 @@ import unittest
 from app.services.elasticsearch_notion_index import (
     EMBEDDING_DIMS,
     ElasticsearchNotionIndexWriter,
+    notion_index_mapping,
     stable_document_id,
+    stable_parent_document_id,
 )
-from app.services.notion_retrieval import NotionKnowledgeChunk
+from app.services.notion_retrieval import NotionKnowledgeChunk, NotionKnowledgeParent
 
 
 def chunk(page_id="page-1", chunk_index=0, owner_id=1, database_id="db-private", content="消息平台"):
@@ -20,6 +22,50 @@ def chunk(page_id="page-1", chunk_index=0, owner_id=1, database_id="db-private",
         content_hash="hash-1",
         chunk_index=chunk_index,
         content=content,
+    )
+
+
+def parent(page_id="page-1", owner_id=1, database_id="db-private"):
+    return NotionKnowledgeParent(
+        owner_id=owner_id,
+        notion_database_id=database_id,
+        page_id=page_id,
+        title="消息平台重构",
+        url="https://notion.so/page-1",
+        last_edited_time="2026-07-20T00:00:00Z",
+        content_hash="hash-1",
+        parent_id=f"interview-notion-parent:{owner_id}:{database_id}:{page_id}:0:0",
+        parent_index=0,
+        parent_segment_index=0,
+        content="完整的消息平台重构章节上下文",
+        heading_path=("消息平台重构", "架构设计"),
+        heading_path_text="消息平台重构 > 架构设计",
+        section_title="架构设计",
+        heading_level=2,
+    )
+
+
+def parent_child_chunk(parent_value=None):
+    parent_value = parent_value or parent()
+    return NotionKnowledgeChunk(
+        owner_id=parent_value.owner_id,
+        notion_database_id=parent_value.notion_database_id,
+        page_id=parent_value.page_id,
+        title=parent_value.title,
+        url=parent_value.url,
+        last_edited_time=parent_value.last_edited_time,
+        content_hash=parent_value.content_hash,
+        chunk_index=0,
+        content="幂等和失败补偿",
+        heading_path=parent_value.heading_path,
+        heading_path_text=parent_value.heading_path_text,
+        section_title=parent_value.section_title,
+        heading_level=parent_value.heading_level,
+        segment_index=0,
+        chunking_version="parent-child-v1",
+        parent_id=parent_value.parent_id,
+        parent_index=parent_value.parent_index,
+        parent_segment_index=parent_value.parent_segment_index,
     )
 
 
@@ -68,6 +114,48 @@ class ElasticsearchNotionIndexTests(unittest.TestCase):
         self.assertEqual(lines[1]["owner_id"], "1")
         self.assertEqual(lines[1]["notion_page_id"], "page-1")
         self.assertEqual(lines[1]["text"], "消息平台")
+
+    def test_v2_mapping_and_parent_child_bulk_contract(self):
+        properties = notion_index_mapping()["mappings"]["properties"]
+        for field in (
+            "doc_kind",
+            "parent_id",
+            "parent_index",
+            "parent_segment_index",
+            "heading_path",
+            "heading_path_text",
+            "section_title",
+            "heading_level",
+            "search_text",
+        ):
+            self.assertIn(field, properties)
+        self.assertEqual(properties["embedding"]["dims"], EMBEDDING_DIMS)
+        self.assertEqual(properties["embedding"]["similarity"], "cosine")
+
+        full_parent = parent()
+        child = parent_child_chunk(full_parent)
+        transport = FakeTransport(
+            bulk_response={"errors": False, "items": [{"index": {}}, {"index": {}}]}
+        )
+        writer = ElasticsearchNotionIndexWriter(
+            owner_id=1,
+            notion_database_id="db-private",
+            transport=transport,
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+        )
+        result = writer.write([child], parents=[full_parent], embeddings=[[0.0] * EMBEDDING_DIMS])
+
+        self.assertEqual(result.indexed_count, 2)
+        self.assertEqual(stable_parent_document_id(full_parent), full_parent.parent_id)
+        lines = [json.loads(line) for line in transport.bulk_calls[0][1].splitlines()]
+        parent_document = lines[1]
+        child_document = lines[3]
+        self.assertEqual(parent_document["doc_kind"], "parent")
+        self.assertNotIn("embedding", parent_document)
+        self.assertEqual(child_document["doc_kind"], "child")
+        self.assertEqual(child_document["search_text"], "消息平台重构 > 架构设计\n幂等和失败补偿")
+        self.assertEqual(len(child_document["embedding"]), EMBEDDING_DIMS)
 
     def test_delete_scope_precedes_bulk_and_includes_owner_database_page(self):
         transport = FakeTransport(bulk_response={"errors": False, "items": [{"index": {}}]})
@@ -121,6 +209,59 @@ class ElasticsearchNotionIndexTests(unittest.TestCase):
             self.writer(FakeTransport(bulk_response={"errors": True, "items": []})).write([chunk()])
         with self.assertRaises(RuntimeError):
             self.writer(FakeTransport(error=RuntimeError("down"))).write([chunk()])
+
+    def test_v2_bulk_writes_parent_and_child_without_parent_embedding(self):
+        parent_value = parent()
+        child = parent_child_chunk(parent_value)
+        transport = FakeTransport(
+            bulk_response={"errors": False, "items": [{"index": {}}, {"index": {}}]}
+        )
+        writer = ElasticsearchNotionIndexWriter(
+            owner_id=1,
+            notion_database_id="db-private",
+            transport=transport,
+            index_alias="private_notion_chunks_v2",
+            index_version="v2",
+        )
+
+        result = writer.write(
+            [child],
+            parents=[parent_value],
+            embeddings=[[0.0] * EMBEDDING_DIMS],
+        )
+
+        parent_id = stable_parent_document_id(parent_value)
+        child_id = stable_document_id(child)
+        self.assertEqual(result.indexed_count, 2)
+        self.assertEqual(result.document_ids, (parent_id, child_id))
+        index, body, _ = transport.bulk_calls[0]
+        self.assertEqual(index, "private_notion_chunks_v2")
+        lines = [json.loads(line) for line in body.splitlines()]
+        parent_document = lines[1]
+        child_document = lines[3]
+        self.assertEqual(parent_document["doc_kind"], "parent")
+        self.assertNotIn("embedding", parent_document)
+        self.assertEqual(parent_document["parent_id"], parent_id)
+        self.assertEqual(child_document["doc_kind"], "child")
+        self.assertEqual(child_document["parent_id"], parent_id)
+        self.assertEqual(child_document["search_text"], "消息平台重构 > 架构设计\n幂等和失败补偿")
+        self.assertEqual(len(child_document["embedding"]), EMBEDDING_DIMS)
+
+    def test_parent_child_documents_cannot_be_written_to_v1(self):
+        with self.assertRaisesRegex(ValueError, "index_version=v2"):
+            self.writer().write([parent_child_chunk()], parents=[parent()])
+
+        with self.assertRaisesRegex(ValueError, "parent_id is missing"):
+            ElasticsearchNotionIndexWriter(
+                owner_id=1,
+                notion_database_id="db-private",
+                transport=FakeTransport(),
+                index_alias="private_notion_chunks_v2",
+                index_version="v2",
+            ).write(
+                [parent_child_chunk(parent())],
+                parents=[parent(page_id="other-page")],
+            )
 
 
 if __name__ == "__main__":

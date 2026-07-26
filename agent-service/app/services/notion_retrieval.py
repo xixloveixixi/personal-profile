@@ -75,6 +75,14 @@ class NotionKnowledgeParent:
     chunking_version: str = "parent-child-v1"
 
 
+def notion_chunk_embedding_text(chunk: NotionKnowledgeChunk) -> str:
+    """Build the indexed embedding text without changing citation content."""
+
+    if chunk.chunking_version == "parent-child-v1" and chunk.heading_path_text.strip():
+        return f"{chunk.heading_path_text}\n{chunk.content}"
+    return chunk.content
+
+
 @dataclass(frozen=True)
 class NotionPageRecord:
     """A page fetched from the private Notion database before chunking."""
@@ -659,7 +667,7 @@ def _build_page_chunks(
     parent_max_chars: int,
     child_max_chars: int,
 ) -> tuple[tuple[NotionKnowledgeParent, ...], tuple[NotionKnowledgeChunk, ...]]:
-    has_heading, sections = _page_sections(page)
+    _, sections = _page_sections(page)
     parents: list[NotionKnowledgeParent] = []
     children: list[NotionKnowledgeChunk] = []
     for parent_index, section in enumerate(sections):
@@ -703,14 +711,10 @@ def _build_page_chunks(
                 )
             )
 
-            if has_heading:
-                child_segments = _split_body_parts(parent_parts, child_max_chars)
-            else:
-                child_segments = tuple(
-                    (_BodyPart("char", fragment),)
-                    for fragment in _chunk_content(parent_content, child_max_chars)
-                )
-            child_version = "parent-child-v1" if has_heading else "char-v1"
+            # Parent-child mode must remain writeable to the strict v2 mapping
+            # even when a page has no heading; the page title is its logical path.
+            child_segments = _split_body_parts(parent_parts, child_max_chars)
+            child_version = "parent-child-v1"
             for segment_index, child_parts in enumerate(child_segments):
                 child_content = _join_body_parts(child_parts)
                 children.append(
@@ -906,12 +910,19 @@ class NotionSearchHit:
     parent_id: str | None = None
     parent_index: int = 0
     parent_segment_index: int = 0
+    parent_content: str | None = None
 
     @property
     def source_key(self) -> str:
         """Return the stable key used by the citation allowlist."""
 
         return f"notion:{self.page_id}:{self.chunk_index}"
+
+    @property
+    def context_content(self) -> str:
+        """Return hydrated parent context while keeping child content for citation."""
+
+        return self.parent_content if self.parent_content is not None else self.content
 
 
 @dataclass(frozen=True)

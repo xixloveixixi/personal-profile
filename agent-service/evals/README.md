@@ -30,12 +30,65 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python evals/run_interview_review_eval.py
 ```
 
 The runner prints stable JSON containing `caseCount`, `passed`, `failed`,
-`passRate`, redacted trace counters, and `failures`. A failed assertion includes its case, path,
-expected value, actual value, and message. The process exits with status `1`
-when a fixture or case fails.
+`passRate`, a `quality` section, redacted trace counters, and `failures`. The
+`quality` section only includes cases with an explicit offline `relevant`
+annotation. It reports candidate `Recall@3`, candidate `MRR`, final personal
+citation precision, and unsupported citation rate. A failed assertion includes
+its case, path, expected value, actual value, and message. The process exits with
+status `1` when a fixture or case fails.
+
+An annotated case uses synthetic, server-owned source keys:
+
+```json
+"relevant": {
+  "notion": ["notion:page-project:0"],
+  "resume": ["resume:resume-v1:0"]
+}
+```
+
+Cases without `relevant` are still regression cases, but are excluded from the
+quality aggregate. This is intentional for general technical questions and
+unavailable/no-match scenarios where personal evidence is not expected.
 
 The fixture contains synthetic questions and synthetic source snippets only.
 Do not add uploaded interview files, resume full text, Notion exports, access
 tokens, API keys, or other sensitive material. The eval intentionally stores
 only the minimum fake metadata needed to verify citation keys and retrieval
 status.
+
+## Real Notion Parent-Child Shadow Eval
+
+The parent-child evaluation uses the current real Notion pages, rebuilds an
+unaliased `private_notion_chunks_v1_eval` char-v1 baseline, and compares it with
+the current `private_notion_chunks_v2` physical index. Its query plan is
+metadata-driven and contains no private page text. Queries are created in
+memory from page titles and heading paths so the same probes run against v1
+and v2; the report never writes those queries, page URLs, source bodies, or
+tokens.
+
+Bootstrap the isolated baseline index first. It must not have an alias:
+
+```sh
+ELASTICSEARCH_URL=http://localhost:9200 \
+  bash ../elasticsearch/bootstrap-private-index-v1-eval.sh
+```
+
+Run only with an explicit real mode and reset confirmation. Use a path outside
+the repository for the report:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python \
+  evals/run_notion_parent_child_real_eval.py \
+  --mode real \
+  --owner-id 1 \
+  --database-env NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID \
+  --reset-v1-eval \
+  --output /private/tmp/notion-parent-child-eval.json
+```
+
+The command checks that the current alias points only to v2, verifies both
+mapping contracts and that the v1 eval index has no alias, confirms the current
+v2 scope matches the freshly fetched Notion corpus, rebuilds only the v1 eval
+scope, and runs paired Recall/MRR/nDCG probes. It exits non-zero unless the
+evaluation gate is eligible. It never changes `private_notion_chunks_current`
+or resets v2; alias switching is a separate release step.

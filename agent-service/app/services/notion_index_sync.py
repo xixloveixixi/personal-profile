@@ -9,8 +9,10 @@ from app.services.embedding import TextEmbeddingProvider
 from app.services.elasticsearch_notion_index import IndexWriteResult
 from app.services.notion_retrieval import (
     NotionKnowledgeChunk,
+    NotionKnowledgeParent,
     NotionPageFetchResult,
     NotionPageRecord,
+    notion_chunk_embedding_text,
     sync_notion_pages,
 )
 
@@ -25,6 +27,7 @@ class NotionIndexWriter(Protocol):
         self,
         chunks: Sequence[NotionKnowledgeChunk],
         *,
+        parents: Sequence[NotionKnowledgeParent] = (),
         embeddings: Sequence[Sequence[float]] | None = None,
         deleted_page_ids: Sequence[str] = (),
     ) -> IndexWriteResult:
@@ -61,6 +64,7 @@ def sync_private_notion_index(
     existing_chunk_reader: NotionChunkSnapshotReader | None = None,
     embedding_provider: TextEmbeddingProvider | None = None,
     chunk_size: int = 1200,
+    chunking_version: Literal["char-v1", "parent-child-v1"] = "char-v1",
 ) -> NotionIndexSyncResult:
     """Synchronize one owner/database scope into the private ES cache.
 
@@ -114,7 +118,7 @@ def sync_private_notion_index(
             notion_database_id=notion_database_id,
             existing_chunks=existing_chunks,
             chunk_size=chunk_size,
-            chunking_version="char-v1",
+            chunking_version=chunking_version,
         )
     except Exception:
         return NotionIndexSyncResult.unavailable("notion_provider_invalid_response")
@@ -130,6 +134,7 @@ def sync_private_notion_index(
     deleted_page_ids = tuple(sorted(previous_page_ids - current_page_ids))
     changed_page_ids = set(chunked.created_page_ids) | set(chunked.updated_page_ids)
     chunks_to_write = tuple(chunk for chunk in chunked.chunks if chunk.page_id in changed_page_ids)
+    parents_to_write = tuple(parent for parent in chunked.parents if parent.page_id in changed_page_ids)
     written_page_ids = {chunk.page_id for chunk in chunks_to_write}
     empty_changed_page_ids = (previous_page_ids & changed_page_ids) - written_page_ids
     deleted_page_ids = tuple(sorted(set(deleted_page_ids) | empty_changed_page_ids))
@@ -137,7 +142,10 @@ def sync_private_notion_index(
     embeddings: Sequence[Sequence[float]] | None = None
     if embedding_provider is not None and chunks_to_write:
         try:
-            embeddings = embedding_provider.embed(tuple(chunk.content for chunk in chunks_to_write))
+            embedding_texts = tuple(
+                notion_chunk_embedding_text(chunk) for chunk in chunks_to_write
+            )
+            embeddings = embedding_provider.embed(embedding_texts)
             if len(embeddings) != len(chunks_to_write):
                 return NotionIndexSyncResult.unavailable("embedding_count_mismatch")
         except Exception:
@@ -150,11 +158,13 @@ def sync_private_notion_index(
         )
 
     try:
-        write_result = writer.write(
-            chunks_to_write,
-            embeddings=embeddings,
-            deleted_page_ids=deleted_page_ids,
-        )
+        write_kwargs = {
+            "embeddings": embeddings,
+            "deleted_page_ids": deleted_page_ids,
+        }
+        if chunking_version == "parent-child-v1":
+            write_kwargs["parents"] = parents_to_write
+        write_result = writer.write(chunks_to_write, **write_kwargs)
     except Exception:
         return NotionIndexSyncResult.unavailable("private_notion_index_unavailable")
     if not isinstance(write_result, IndexWriteResult):

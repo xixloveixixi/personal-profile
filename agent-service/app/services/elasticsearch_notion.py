@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from numbers import Real
 from typing import Any, Mapping, Protocol, Sequence
@@ -16,6 +16,10 @@ from app.services.notion_retrieval import (
     NotionRetrievalResult,
     dedupe_notion_hits,
 )
+
+
+PARENT_CHILD_CHUNKING_VERSION = "parent-child-v1"
+SUPPORTED_INDEX_VERSIONS = frozenset({"v1", "v2"})
 
 
 class ElasticsearchTransport(Protocol):
@@ -40,6 +44,15 @@ class ElasticsearchTransport(Protocol):
         ...
 
     def delete_by_query(
+        self,
+        *,
+        index: str,
+        body: Mapping[str, Any],
+        headers: Mapping[str, str],
+    ) -> Mapping[str, Any]:
+        ...
+
+    def mget(
         self,
         *,
         index: str,
@@ -121,6 +134,26 @@ class HttpxElasticsearchTransport:
             raise ValueError("Elasticsearch delete-by-query response must be an object")
         return payload
 
+    def mget(
+        self,
+        *,
+        index: str,
+        body: Mapping[str, Any],
+        headers: Mapping[str, str],
+    ) -> Mapping[str, Any]:
+        request_headers = {**self._headers, **dict(headers)}
+        request_headers["Content-Type"] = "application/json"
+        response = self._client.post(
+            f"{self._base_url}/{index}/_mget",
+            headers=request_headers,
+            json=dict(body),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, Mapping):
+            raise ValueError("Elasticsearch mget response must be an object")
+        return payload
+
 
 class _ElasticsearchProviderError(RuntimeError):
     def __init__(self, reason: str):
@@ -144,14 +177,32 @@ def _validate_private_index_alias(index_alias: str) -> None:
         raise ValueError("private Elasticsearch index alias is invalid")
 
 
-def _scope_filters(owner_id: int, notion_database_id: str) -> list[dict[str, dict[str, str]]]:
-    return [
+def _scope_filters(
+    owner_id: int,
+    notion_database_id: str,
+    *,
+    doc_kind: str | None = None,
+) -> list[dict[str, dict[str, str]]]:
+    filters = [
         {"term": {"owner_id": str(owner_id)}},
         {"term": {"notion_database_id": notion_database_id}},
     ]
+    if doc_kind is not None:
+        filters.append({"term": {"doc_kind": doc_kind}})
+    return filters
 
 
-def _standard_retriever(query: str, filters: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _standard_retriever(
+    query: str,
+    filters: Sequence[Mapping[str, Any]],
+    *,
+    index_version: str,
+) -> dict[str, Any]:
+    fields = (
+        ["page_title^2", "heading_path_text^2", "section_title^2", "search_text"]
+        if index_version == "v2"
+        else ["page_title^2", "content"]
+    )
     return {
         "standard": {
             "query": {
@@ -161,7 +212,7 @@ def _standard_retriever(query: str, filters: Sequence[Mapping[str, Any]]) -> dic
                         {
                             "multi_match": {
                                 "query": query,
-                                "fields": ["page_title^2", "content"],
+                                "fields": fields,
                                 "type": "best_fields",
                                 "minimum_should_match": LEXICAL_MINIMUM_SHOULD_MATCH,
                             }
@@ -196,12 +247,21 @@ def _search_body(
     query: str,
     top_k: int,
     query_embedding: Sequence[float] | None,
+    index_version: str,
 ) -> dict[str, Any]:
-    filters = _scope_filters(owner_id, notion_database_id)
+    filters = _scope_filters(
+        owner_id,
+        notion_database_id,
+        doc_kind="child" if index_version == "v2" else None,
+    )
     if query_embedding is None:
         return {
             "size": top_k,
-            "query": _standard_retriever(query, filters)["standard"]["query"],
+            "query": _standard_retriever(
+                query,
+                filters,
+                index_version=index_version,
+            )["standard"]["query"],
         }
 
     return {
@@ -209,7 +269,7 @@ def _search_body(
         "retriever": {
             "rrf": {
                 "retrievers": [
-                    _standard_retriever(query, filters),
+                    _standard_retriever(query, filters, index_version=index_version),
                     _knn_retriever(query_embedding, filters, top_k),
                 ],
                 "rank_window_size": max(top_k * 5, 50),
@@ -226,11 +286,20 @@ def _hybrid_search_body(
     query: str,
     top_k: int,
     query_embedding: Sequence[float],
+    index_version: str,
 ) -> dict[str, Any]:
-    filters = _scope_filters(owner_id, notion_database_id)
+    filters = _scope_filters(
+        owner_id,
+        notion_database_id,
+        doc_kind="child" if index_version == "v2" else None,
+    )
     return {
         "size": top_k,
-        "query": _standard_retriever(query, filters)["standard"]["query"],
+        "query": _standard_retriever(
+            query,
+            filters,
+            index_version=index_version,
+        )["standard"]["query"],
         "knn": _knn_retriever(query_embedding, filters, top_k)["knn"],
     }
 
@@ -262,7 +331,27 @@ def _required_source_value(source: Mapping[str, Any], names: Sequence[str], fiel
     raise _ElasticsearchProviderError(f"missing_source_field:{field}")
 
 
-def _parse_hit(raw_hit: object, owner_id: int, notion_database_id: str) -> NotionSearchHit:
+def _required_int(source: Mapping[str, Any], field: str) -> int:
+    value = source.get(field)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise _ElasticsearchProviderError(f"invalid_source_field:{field}")
+    return value
+
+
+def _required_heading_path(source: Mapping[str, Any]) -> tuple[str, ...]:
+    value = source.get("heading_path")
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise _ElasticsearchProviderError("invalid_source_field:heading_path")
+    return tuple(value)
+
+
+def _parse_hit(
+    raw_hit: object,
+    owner_id: int,
+    notion_database_id: str,
+    *,
+    require_parent: bool = False,
+) -> NotionSearchHit:
     if not isinstance(raw_hit, Mapping):
         raise _ElasticsearchProviderError("invalid_hit")
     source = raw_hit.get("_source")
@@ -270,9 +359,13 @@ def _parse_hit(raw_hit: object, owner_id: int, notion_database_id: str) -> Notio
         raise _ElasticsearchProviderError("missing_source")
 
     source_owner = source.get("owner_id")
+    if source_owner is None and require_parent:
+        raise _ElasticsearchProviderError("owner_scope_mismatch")
     if source_owner is not None and str(source_owner) != str(owner_id):
         raise _ElasticsearchProviderError("owner_scope_mismatch")
     source_database = source.get("notion_database_id")
+    if source_database is None and require_parent:
+        raise _ElasticsearchProviderError("database_scope_mismatch")
     if source_database is not None and source_database != notion_database_id:
         raise _ElasticsearchProviderError("database_scope_mismatch")
 
@@ -287,6 +380,34 @@ def _parse_hit(raw_hit: object, owner_id: int, notion_database_id: str) -> Notio
     content_hash = _required_source_value(source, ("content_hash",), "content_hash")
     chunk_index = _required_source_value(source, ("chunk_index",), "chunk_index")
     content = _required_source_value(source, ("content",), "content")
+    if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:
+        raise _ElasticsearchProviderError("invalid_source_field:chunk_index")
+
+    heading_path: tuple[str, ...] = ()
+    heading_path_text = ""
+    section_title = ""
+    heading_level = 0
+    segment_index = 0
+    chunking_version = "char-v1"
+    parent_id: str | None = None
+    parent_index = 0
+    parent_segment_index = 0
+    if require_parent:
+        if source.get("index_version") != "v2":
+            raise _ElasticsearchProviderError("stale_index_version")
+        if source.get("doc_kind") != "child":
+            raise _ElasticsearchProviderError("invalid_source_field:doc_kind")
+        if source.get("chunking_version") != PARENT_CHILD_CHUNKING_VERSION:
+            raise _ElasticsearchProviderError("stale_chunking_version")
+        parent_id = _required_source_value(source, ("parent_id",), "parent_id")
+        heading_path = _required_heading_path(source)
+        heading_path_text = _required_source_value(source, ("heading_path_text",), "heading_path_text")
+        section_title = _required_source_value(source, ("section_title",), "section_title")
+        heading_level = _required_int(source, "heading_level")
+        segment_index = _required_int(source, "segment_index")
+        parent_index = _required_int(source, "parent_index")
+        parent_segment_index = _required_int(source, "parent_segment_index")
+        chunking_version = PARENT_CHILD_CHUNKING_VERSION
     return NotionSearchHit(
         page_id=page_id,
         title=title,
@@ -296,10 +417,62 @@ def _parse_hit(raw_hit: object, owner_id: int, notion_database_id: str) -> Notio
         chunk_index=chunk_index,
         content=content,
         score=float(score),
+        heading_path=heading_path,
+        heading_path_text=heading_path_text,
+        section_title=section_title,
+        heading_level=heading_level,
+        segment_index=segment_index,
+        chunking_version=chunking_version,
+        parent_id=parent_id,
+        parent_index=parent_index,
+        parent_segment_index=parent_segment_index,
     )
 
 
-def _parse_chunk_snapshot(raw_hit: object, owner_id: int, notion_database_id: str) -> NotionKnowledgeChunk:
+def _parse_parent_document(
+    raw_document: object,
+    owner_id: int,
+    notion_database_id: str,
+    expected_parent_id: str,
+) -> str:
+    if not isinstance(raw_document, Mapping):
+        raise _ElasticsearchProviderError("invalid_parent_document")
+    if raw_document.get("found") is not True:
+        raise _ElasticsearchProviderError("parent_hydration_missing")
+    document_id = raw_document.get("_id")
+    if document_id != expected_parent_id:
+        raise _ElasticsearchProviderError("parent_id_mismatch")
+    source = raw_document.get("_source")
+    if not isinstance(source, Mapping):
+        raise _ElasticsearchProviderError("missing_parent_source")
+    if str(source.get("owner_id")) != str(owner_id):
+        raise _ElasticsearchProviderError("owner_scope_mismatch")
+    if source.get("notion_database_id") != notion_database_id:
+        raise _ElasticsearchProviderError("database_scope_mismatch")
+    if source.get("doc_kind") != "parent":
+        raise _ElasticsearchProviderError("invalid_source_field:doc_kind")
+    if source.get("parent_id") != expected_parent_id:
+        raise _ElasticsearchProviderError("parent_id_mismatch")
+    if source.get("chunking_version") != PARENT_CHILD_CHUNKING_VERSION:
+        raise _ElasticsearchProviderError("stale_chunking_version")
+    if source.get("index_version") != "v2":
+        raise _ElasticsearchProviderError("stale_index_version")
+    _required_heading_path(source)
+    _required_source_value(source, ("heading_path_text",), "heading_path_text")
+    _required_source_value(source, ("section_title",), "section_title")
+    _required_int(source, "heading_level")
+    _required_int(source, "parent_index")
+    _required_int(source, "parent_segment_index")
+    return _required_source_value(source, ("content",), "content")
+
+
+def _parse_chunk_snapshot(
+    raw_hit: object,
+    owner_id: int,
+    notion_database_id: str,
+    *,
+    index_version: str,
+) -> NotionKnowledgeChunk:
     if not isinstance(raw_hit, Mapping):
         raise _ElasticsearchProviderError("invalid_snapshot_hit")
     source = raw_hit.get("_source")
@@ -322,6 +495,31 @@ def _parse_chunk_snapshot(raw_hit: object, owner_id: int, notion_database_id: st
     content = _required_source_value(source, ("content", "text"), "content")
     if not isinstance(chunk_index, int) or isinstance(chunk_index, bool) or chunk_index < 0:
         raise _ElasticsearchProviderError("invalid_snapshot_chunk_index")
+    heading_path: tuple[str, ...] = ()
+    heading_path_text = ""
+    section_title = ""
+    heading_level = 0
+    segment_index = 0
+    parent_id: str | None = None
+    parent_index = 0
+    parent_segment_index = 0
+    chunking_version = "char-v1"
+    if index_version == "v2":
+        if source.get("index_version") != "v2":
+            raise _ElasticsearchProviderError("stale_index_version")
+        if source.get("doc_kind") != "child":
+            raise _ElasticsearchProviderError("invalid_snapshot_doc_kind")
+        if source.get("chunking_version") != PARENT_CHILD_CHUNKING_VERSION:
+            raise _ElasticsearchProviderError("stale_chunking_version")
+        parent_id = _required_source_value(source, ("parent_id",), "parent_id")
+        heading_path = _required_heading_path(source)
+        heading_path_text = _required_source_value(source, ("heading_path_text",), "heading_path_text")
+        section_title = _required_source_value(source, ("section_title",), "section_title")
+        heading_level = _required_int(source, "heading_level")
+        segment_index = _required_int(source, "segment_index")
+        parent_index = _required_int(source, "parent_index")
+        parent_segment_index = _required_int(source, "parent_segment_index")
+        chunking_version = PARENT_CHILD_CHUNKING_VERSION
     return NotionKnowledgeChunk(
         owner_id=owner_id,
         notion_database_id=notion_database_id,
@@ -332,16 +530,34 @@ def _parse_chunk_snapshot(raw_hit: object, owner_id: int, notion_database_id: st
         content_hash=content_hash,
         chunk_index=chunk_index,
         content=content,
+        heading_path=heading_path,
+        heading_path_text=heading_path_text,
+        section_title=section_title,
+        heading_level=heading_level,
+        segment_index=segment_index,
+        chunking_version=chunking_version,
+        parent_id=parent_id,
+        parent_index=parent_index,
+        parent_segment_index=parent_segment_index,
     )
 
 
 class ElasticsearchNotionChunkSnapshotReader:
     """Read one private owner/database chunk snapshot from Elasticsearch."""
 
-    def __init__(self, *, index_alias: str, transport: ElasticsearchTransport):
+    def __init__(
+        self,
+        *,
+        index_alias: str,
+        transport: ElasticsearchTransport,
+        index_version: str = "v1",
+    ):
         _validate_private_index_alias(index_alias)
+        if index_version not in SUPPORTED_INDEX_VERSIONS:
+            raise ValueError("unsupported private index version")
         self._index_alias = index_alias
         self._transport = transport
+        self._index_version = index_version
 
     def load_chunks(self, *, owner_id: int, notion_database_id: str) -> tuple[NotionKnowledgeChunk, ...]:
         if owner_id <= 0 or not notion_database_id.strip():
@@ -373,8 +589,30 @@ class ElasticsearchNotionChunkSnapshotReader:
                     {"notion_page_id": "asc"},
                     {"chunk_index": "asc"},
                 ],
-                "query": {"bool": {"filter": _scope_filters(owner_id, notion_database_id)}},
+                "query": {
+                    "bool": {
+                        "filter": _scope_filters(
+                            owner_id,
+                            notion_database_id,
+                            doc_kind="child" if self._index_version == "v2" else None,
+                        )
+                    }
+                },
             }
+            if self._index_version == "v2":
+                body["_source"].extend([
+                    "heading_path",
+                    "heading_path_text",
+                    "section_title",
+                    "heading_level",
+                    "segment_index",
+                    "doc_kind",
+                    "parent_id",
+                    "parent_index",
+                    "parent_segment_index",
+                    "chunking_version",
+                    "index_version",
+                ])
             if search_after is not None:
                 body["search_after"] = search_after
             payload = self._transport.search(index=self._index_alias, body=body, headers={})
@@ -383,7 +621,12 @@ class ElasticsearchNotionChunkSnapshotReader:
             if not isinstance(raw_hits, list):
                 raise RuntimeError("invalid_elasticsearch_snapshot_response")
             for raw_hit in raw_hits:
-                chunk = _parse_chunk_snapshot(raw_hit, owner_id, notion_database_id)
+                chunk = _parse_chunk_snapshot(
+                    raw_hit,
+                    owner_id,
+                    notion_database_id,
+                    index_version=self._index_version,
+                )
                 chunk_key = (chunk.page_id, chunk.chunk_index)
                 if chunk_key in seen_chunk_keys:
                     raise RuntimeError("duplicate_elasticsearch_snapshot_chunk")
@@ -403,10 +646,19 @@ class ElasticsearchNotionChunkSnapshotReader:
 class ElasticsearchNotionRetriever:
     """Private RRF retriever with mandatory owner and database filtering."""
 
-    def __init__(self, *, index_alias: str, transport: ElasticsearchTransport):
+    def __init__(
+        self,
+        *,
+        index_alias: str,
+        transport: ElasticsearchTransport,
+        index_version: str = "v1",
+    ):
         _validate_private_index_alias(index_alias)
+        if index_version not in SUPPORTED_INDEX_VERSIONS:
+            raise ValueError("unsupported private index version")
         self._index_alias = index_alias
         self._transport = transport
+        self._index_version = index_version
 
     def search(
         self,
@@ -432,6 +684,7 @@ class ElasticsearchNotionRetriever:
                 query=query,
                 top_k=top_k,
                 query_embedding=normalized_embedding,
+                index_version=self._index_version,
             )
             try:
                 payload = self._transport.search(
@@ -450,6 +703,7 @@ class ElasticsearchNotionRetriever:
                         query=query,
                         top_k=top_k,
                         query_embedding=normalized_embedding,
+                        index_version=self._index_version,
                     ),
                     headers={},
                 )
@@ -462,15 +716,98 @@ class ElasticsearchNotionRetriever:
             if not raw_hits:
                 return NotionRetrievalResult.no_match()
             hits = tuple(
-                _parse_hit(raw_hit, owner_id, notion_database_id)
+                _parse_hit(
+                    raw_hit,
+                    owner_id,
+                    notion_database_id,
+                    require_parent=self._index_version == "v2",
+                )
                 for raw_hit in raw_hits[:top_k]
             )
             hits = dedupe_notion_hits(hits, limit=top_k)
+            if self._index_version == "v2":
+                hits = self._hydrate_parent_context(
+                    hits,
+                    owner_id=owner_id,
+                    notion_database_id=notion_database_id,
+                )
             return NotionRetrievalResult.hit(hits)
         except _ElasticsearchProviderError as exc:
             return NotionRetrievalResult.unavailable(exc.reason)
         except Exception:
             return NotionRetrievalResult.unavailable("elasticsearch_unavailable")
+
+    def _hydrate_parent_context(
+        self,
+        hits: Sequence[NotionSearchHit],
+        *,
+        owner_id: int,
+        notion_database_id: str,
+    ) -> tuple[NotionSearchHit, ...]:
+        parent_ids = tuple(dict.fromkeys(hit.parent_id for hit in hits))
+        if any(parent_id is None or not parent_id.strip() for parent_id in parent_ids):
+            raise _ElasticsearchProviderError("parent_hydration_missing_id")
+        requested_ids = tuple(parent_id for parent_id in parent_ids if parent_id is not None)
+        try:
+            payload = self._transport.mget(
+                index=self._index_alias,
+                body={
+                    "docs": [
+                        {
+                            "_id": parent_id,
+                            "_source": [
+                                "owner_id",
+                                "notion_database_id",
+                                "notion_page_id",
+                                "page_id",
+                                "page_title",
+                                "page_url",
+                                "title",
+                                "url",
+                                "last_edited_time",
+                                "content_hash",
+                                "content",
+                                "heading_path",
+                                "heading_path_text",
+                                "section_title",
+                                "heading_level",
+                                "doc_kind",
+                                "parent_id",
+                                "parent_index",
+                                "parent_segment_index",
+                                "chunking_version",
+                                "index_version",
+                            ],
+                        }
+                        for parent_id in requested_ids
+                    ]
+                },
+                headers={},
+            )
+        except Exception as exc:
+            raise _ElasticsearchProviderError("parent_hydration_unavailable") from exc
+
+        raw_documents = payload.get("docs") if isinstance(payload, Mapping) else None
+        if not isinstance(raw_documents, list) or len(raw_documents) != len(requested_ids):
+            raise _ElasticsearchProviderError("parent_hydration_invalid_response")
+        parent_content_by_id: dict[str, str] = {}
+        for raw_document in raw_documents:
+            document_id = raw_document.get("_id") if isinstance(raw_document, Mapping) else None
+            if document_id not in requested_ids or document_id in parent_content_by_id:
+                raise _ElasticsearchProviderError("parent_hydration_invalid_response")
+            parent_content_by_id[document_id] = _parse_parent_document(
+                raw_document,
+                owner_id,
+                notion_database_id,
+                document_id,
+            )
+        if set(parent_content_by_id) != set(requested_ids):
+            raise _ElasticsearchProviderError("parent_hydration_missing")
+        return tuple(
+            replace(hit, parent_content=parent_content_by_id[hit.parent_id])
+            for hit in hits
+            if hit.parent_id is not None
+        )
 
     @staticmethod
     def _validate_embedding(query_embedding: Sequence[float] | None) -> tuple[float, ...] | None:

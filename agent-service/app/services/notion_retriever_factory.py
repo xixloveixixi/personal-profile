@@ -25,6 +25,7 @@ def build_notion_retriever(
         return ElasticsearchNotionRetriever(
             index_alias=resolved.elasticsearch_index_alias,
             transport=transport,
+            index_version=resolved.elasticsearch_index_version,
         )
     except ValueError:
         return fallback
