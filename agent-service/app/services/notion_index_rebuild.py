@@ -229,6 +229,21 @@ def _verify_scope(
     return parent_count, child_count, len(child_parent_ids)
 
 
+def verify_private_notion_index_v2(
+    *,
+    transport: ElasticsearchTransport,
+    owner_id: int,
+    notion_database_id: str,
+) -> tuple[int, int, int]:
+    """Verify the live v2 scope without changing its documents or alias."""
+
+    return _verify_scope(
+        transport,
+        owner_id=owner_id,
+        notion_database_id=notion_database_id,
+    )
+
+
 def _verify_v1_eval_scope(
     transport: ElasticsearchTransport,
     *,

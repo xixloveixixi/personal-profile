@@ -76,14 +76,17 @@ class FakeTransport:
         self.error = error
         self.bulk_calls = []
         self.delete_calls = []
+        self.events = []
 
     def bulk(self, *, index, body, headers):
+        self.events.append("bulk")
         self.bulk_calls.append((index, body, headers))
         if self.error:
             raise self.error
         return self.bulk_response
 
     def delete_by_query(self, *, index, body, headers):
+        self.events.append("delete")
         self.delete_calls.append((index, body, headers))
         if self.error:
             raise self.error
@@ -157,16 +160,21 @@ class ElasticsearchNotionIndexTests(unittest.TestCase):
         self.assertEqual(child_document["search_text"], "消息平台重构 > 架构设计\n幂等和失败补偿")
         self.assertEqual(len(child_document["embedding"]), EMBEDDING_DIMS)
 
-    def test_delete_scope_precedes_bulk_and_includes_owner_database_page(self):
+    def test_bulk_precedes_stale_cleanup_and_excludes_new_documents(self):
         transport = FakeTransport(bulk_response={"errors": False, "items": [{"index": {}}]})
         self.writer(transport).write([chunk()], deleted_page_ids=["page-deleted"])
 
         self.assertEqual(len(transport.delete_calls), 1)
         self.assertEqual(len(transport.bulk_calls), 1)
+        self.assertEqual(transport.events, ["bulk", "delete"])
         filters = transport.delete_calls[0][1]["query"]["bool"]["filter"]
         self.assertIn({"term": {"owner_id": "1"}}, filters)
         self.assertIn({"term": {"notion_database_id": "db-private"}}, filters)
         self.assertIn({"terms": {"notion_page_id": ["page-1", "page-deleted"]}}, filters)
+        self.assertEqual(
+            transport.delete_calls[0][1]["query"]["bool"]["must_not"],
+            [{"ids": {"values": ["interview-notion:1:db-private:page-1:0"]}}],
+        )
 
     def test_embedding_is_optional_but_must_have_fixed_dimensions(self):
         transport = FakeTransport(bulk_response={"errors": False, "items": [{"index": {}}]})
@@ -205,8 +213,12 @@ class ElasticsearchNotionIndexTests(unittest.TestCase):
     def test_delete_and_bulk_failures_are_not_reported_as_success(self):
         with self.assertRaises(RuntimeError):
             self.writer(FakeTransport(delete_response={"failures": [{"reason": "conflict"}]})).write([chunk()])
+        delete_after_bulk_failure = FakeTransport(
+            bulk_response={"errors": True, "items": []}
+        )
         with self.assertRaises(RuntimeError):
-            self.writer(FakeTransport(bulk_response={"errors": True, "items": []})).write([chunk()])
+            self.writer(delete_after_bulk_failure).write([chunk()])
+        self.assertEqual(delete_after_bulk_failure.delete_calls, [])
         with self.assertRaises(RuntimeError):
             self.writer(FakeTransport(error=RuntimeError("down"))).write([chunk()])
 

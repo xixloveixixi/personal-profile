@@ -77,11 +77,19 @@ class FakeTransport:
 
     def delete_by_query(self, *, index, body, headers):
         filters = self._filters(body)
+        bool_query = body.get("query", {}).get("bool", {})
+        must_not = bool_query.get("must_not", []) if isinstance(bool_query, dict) else []
+        excluded_ids = {
+            value
+            for item in must_not
+            if isinstance(item, dict) and isinstance(item.get("ids"), dict)
+            for value in item["ids"].get("values", [])
+        }
         self.deleted_queries.append(body)
         self.documents = {
             document_id: source
             for document_id, source in self.documents.items()
-            if not self._matches(source, filters)
+            if document_id in excluded_ids or not self._matches(source, filters)
         }
         return {"timed_out": False, "failures": []}
 

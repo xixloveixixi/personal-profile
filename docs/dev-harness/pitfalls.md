@@ -1,5 +1,21 @@
 # 研发 Harness 踩坑记录
 
+## 2026-07-26：定时同步的容器地址与 Elasticsearch refresh 窗口
+
+### 场景
+
+宿主机执行 Agent CLI 时，`ELASTICSEARCH_URL=http://localhost:9200` 是正确的；但把同一个 `.env` 传给 Compose 后，容器内的 `localhost` 指向同步容器自身，导致 v2 snapshot reader 报 `notion_snapshot_unavailable`。另外，ES bulk 成功后立即 search 可能暂时读到旧的、但结构仍然合法的 scope，单纯检查“查询成功”会产生过时聚合计数。
+
+### 解决方案
+
+- `notion-sync` 在 Compose 中使用独立的 `ELASTICSEARCH_SYNC_URL`，默认 `http://elasticsearch:9200`；宿主机配置可以保留 localhost，不能直接覆盖容器内部地址。
+- 增量同步结果携带本轮规划出的 parent/child 总数；bulk 后验证必须比较目标总数，对数量不一致做有限重试，最终仍不一致则 fail-closed。
+- 页面更新采用“先写新文档，再用 owner/database/page 过滤并排除本批次稳定 ID 的旧文档”；这样 bulk 失败不会先把变化页面删空，且 chunk 数减少时能清理多余旧文档。
+
+### 下次如何避免
+
+容器化同步任务至少要验证三件事：容器内 ES DNS/URL、首轮聚合日志和容器重启后的循环入口；不要只在宿主机执行一次 CLI 就宣称定时任务已上线。
+
 ## 2026-07-26：真实 A/B 的 baseline refresh 与 no-match 语义
 
 独立 v1 eval baseline bulk 写入后，Elasticsearch 可能在短时间内仍返回旧的 scope 数量。若验证只检查“查询成功”，报告可能把 `0` 文档误记为成功，随后又在检索阶段看到新文档，造成报告计数与实际结果不一致。

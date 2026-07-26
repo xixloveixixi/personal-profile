@@ -125,6 +125,8 @@ class NotionSyncResult:
     created_page_ids: tuple[str, ...] = ()
     updated_page_ids: tuple[str, ...] = ()
     skipped_page_ids: tuple[str, ...] = ()
+    planned_parent_count: int = 0
+    planned_child_count: int = 0
     reason: str | None = None
 
     @classmethod
@@ -875,17 +877,20 @@ def sync_notion_pages(
         for page_id in sorted(output_by_page)
         for chunk in output_by_page[page_id]
     )
+    parents = tuple(
+        parent
+        for page_id in sorted(parents_by_page)
+        for parent in parents_by_page[page_id]
+    )
     return NotionSyncResult(
         status="synced",
         chunks=chunks,
-        parents=tuple(
-            parent
-            for page_id in sorted(parents_by_page)
-            for parent in parents_by_page[page_id]
-        ),
+        parents=parents,
         created_page_ids=tuple(created),
         updated_page_ids=tuple(updated),
         skipped_page_ids=tuple(skipped),
+        planned_parent_count=len(parents),
+        planned_child_count=len(chunks),
     )
 
 

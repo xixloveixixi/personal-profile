@@ -5054,3 +5054,40 @@
 ## 2026-07-24（候选池去重验收索引）
 
 - 本日候选池去重与来源上限闭环的完整实现、边界、测试和 Gate 记录见本文件顶部同日条目。
+
+## 2026-07-26（Stage 13：Notion 24～48 小时自动增量同步）
+
+### 今日目标
+
+- 让真实 Notion 内容按 24～48 小时周期自动拉取；变化页面重新执行 parent-child 切分和 embedding，未变化页面跳过，删除页面清理 v2 索引。
+
+### 今日完成
+
+- 新增 `agent-service/scripts/sync_notion_index_v2.py`：支持 `--once` 和 `--loop`，周期严格限制在 24～48 小时，默认 36 小时；启动循环后立即执行一轮，失败只记录聚合 reason，不清空已有索引。
+- 增量入口复用 v2 snapshot reader、`parent-child-v1` chunker、1536 维 embedding 和 `private_notion_chunks_v2` writer；同步后校验目标 parent/child 数量、父子关系和 child vector 覆盖率，并对 Elasticsearch refresh 窗口做有限重试。
+- ES 页面更新改为先 bulk 新 parent/child 文档，再按 owner/database/page 范围清理不属于本批次的新文档；bulk 失败时保留旧页面文档。同步入口固定写 v2 物理索引，不执行 alias 切换。
+- `docker-compose.yml` 增加 `notion-sync` 服务，归属于 `es` profile，`restart: unless-stopped`，使用模块入口运行并默认 `NOTION_SYNC_INTERVAL_HOURS=36`；容器内 ES 地址使用独立 `ELASTICSEARCH_SYNC_URL`，避免宿主机 `.env` 的 localhost 覆盖容器网络地址。
+- 新增设计文档 `docs/superpowers/specs/2026-07-26-notion-periodic-sync-design.md`，明确同步流程、失败策略、隐私边界和验收项。
+
+### 真实验收结果
+
+- 本地 Agent 真实 `--once`：首次拉取 10 页，9 页 skip、1 页 create，写入 42 个 v2 文档；refresh 后 scope 为 259 个 parent、374 个 child，总文档 633。
+- 随后两轮无变化真实 `--once`：10 页全部 skip，`indexedDocumentCount=0`，parent/child 稳定为 `259/374`。
+- 生产 alias 仍为 `private_notion_chunks_current -> private_notion_chunks_v2`；自动同步没有执行 alias 切换。
+- `--interval-hours 23` 在访问 Notion/ES 前失败，返回 `interval_hours_must_be_between_24_and_48`。
+- Compose `es` profile 已启动 `notion-sync` 容器；首轮容器日志为 10 页 skip、0 写入、`259/374`，容器保持运行并进入 36 小时等待。
+
+### 验收结果
+
+- Agent 全量 unittest：`200/200` 通过；同步/ES/CLI 定向测试：`25/25` 通过；refresh-aware 变更定向测试：`49/49` 通过。
+- Python 编译检查、`npm run type-check`、`npm run harness:check`（7 项通过、0 errors）、`docker compose --profile es config --quiet` 和 `git diff --check` 均通过。
+
+### Gate 状态
+
+- [x] Gate E：周期边界、单次/循环入口、未变 skip、变化/删除增量、失败脱敏和 v2 结构校验已有自动化测试。
+- [x] Gate E：真实 Notion → v2 ES 单次同步、无变化零写入、alias 不变性和自动容器首轮运行通过。
+- [x] Gate F：本日志、设计文档和 Compose/ES 地址、refresh 窗口踩坑记录已更新。
+
+### 下一步
+
+- 当前本机 `notion-sync` 已运行；生产部署需用目标环境的 `NOTION_TOKEN`、database ID、embedding 和 `ELASTICSEARCH_SYNC_URL` 注入后启用 `docker compose --profile es up -d notion-sync`。

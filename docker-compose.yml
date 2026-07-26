@@ -86,6 +86,27 @@ services:
     networks:
       - app-network
 
+  notion-sync:
+    profiles: ["es"]
+    build:
+      context: ./agent-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID: ${NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID:-fixture-private}
+      NOTION_TOKEN: ${NOTION_TOKEN:-}
+      ELASTICSEARCH_URL: ${ELASTICSEARCH_SYNC_URL:-http://elasticsearch:9200}
+      ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_deterministic}
+      OWNER_ID: ${OWNER_ID:-1}
+      NOTION_SYNC_INTERVAL_HOURS: ${NOTION_SYNC_INTERVAL_HOURS:-36}
+    command: ["python", "-m", "scripts.sync_notion_index_v2", "--loop"]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - app-network
+
   frontend:
     build:
       context: .

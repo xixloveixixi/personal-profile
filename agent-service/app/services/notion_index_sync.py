@@ -47,6 +47,8 @@ class NotionIndexSyncResult:
     updated_page_ids: tuple[str, ...] = ()
     skipped_page_ids: tuple[str, ...] = ()
     deleted_page_ids: tuple[str, ...] = ()
+    planned_parent_count: int = 0
+    planned_child_count: int = 0
     reason: str | None = None
 
     @classmethod
@@ -155,6 +157,8 @@ def sync_private_notion_index(
         return NotionIndexSyncResult(
             status="synced",
             skipped_page_ids=tuple(chunked.skipped_page_ids),
+            planned_parent_count=len(chunked.parents),
+            planned_child_count=len(chunked.chunks),
         )
 
     try:
@@ -177,4 +181,6 @@ def sync_private_notion_index(
         updated_page_ids=tuple(chunked.updated_page_ids),
         skipped_page_ids=tuple(chunked.skipped_page_ids),
         deleted_page_ids=deleted_page_ids,
+        planned_parent_count=len(chunked.parents),
+        planned_child_count=len(chunked.chunks),
     )

@@ -293,10 +293,10 @@ class ElasticsearchNotionIndexWriter:
         page_ids = set(deleted_page_ids)
         page_ids.update(chunk.page_id for chunk in chunks)
         page_ids.update(parent.page_id for parent in parents)
-        if page_ids:
-            self._delete_pages(tuple(sorted(page_ids)))
 
         if not chunks and not parents:
+            if page_ids:
+                self._delete_pages(tuple(sorted(page_ids)))
             return IndexWriteResult(deleted_page_ids=tuple(sorted(page_ids)))
 
         body = self._bulk_body(parents, chunks, normalized_embeddings)
@@ -309,6 +309,11 @@ class ElasticsearchNotionIndexWriter:
         except Exception as exc:
             raise RuntimeError("Elasticsearch bulk request failed") from exc
         self._ensure_bulk_success(response, len(document_ids))
+        if page_ids:
+            self._delete_pages(
+                tuple(sorted(page_ids)),
+                exclude_document_ids=tuple(document_ids),
+            )
         return IndexWriteResult(
             indexed_count=len(document_ids),
             deleted_page_ids=tuple(sorted(page_ids)),
@@ -323,17 +328,25 @@ class ElasticsearchNotionIndexWriter:
             normalized.append(page_id)
         return tuple(sorted(set(normalized)))
 
-    def _delete_pages(self, page_ids: tuple[str, ...]) -> None:
-        body = {
-            "query": {
-                "bool": {
-                    "filter": [
-                        {"term": {"owner_id": str(self._owner_id)}},
-                        {"term": {"notion_database_id": self._notion_database_id}},
-                        {"terms": {"notion_page_id": list(page_ids)}},
-                    ]
-                }
+    def _delete_pages(
+        self,
+        page_ids: tuple[str, ...],
+        *,
+        exclude_document_ids: tuple[str, ...] = (),
+    ) -> None:
+        query: dict[str, Any] = {
+            "bool": {
+                "filter": [
+                    {"term": {"owner_id": str(self._owner_id)}},
+                    {"term": {"notion_database_id": self._notion_database_id}},
+                    {"terms": {"notion_page_id": list(page_ids)}},
+                ]
             }
+        }
+        if exclude_document_ids:
+            query["bool"]["must_not"] = [{"ids": {"values": list(exclude_document_ids)}}]
+        body = {
+            "query": query
         }
         try:
             response = self._transport.delete_by_query(
