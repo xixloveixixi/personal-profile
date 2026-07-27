@@ -1,5 +1,33 @@
 # 研发 Harness 进度日志
 
+## 2026-07-27（Stage 13：评测内容统一整理）
+
+### 今日目标
+
+- 将已有内部评测、真实 Notion A/B 和运行时 metrics 统一梳理，并补充简历/面试可追溯表达。
+
+### 今日完成
+
+- 新增 `docs/evals/interview-review-evaluation-playbook.md`，明确固定行为回归、标注离线质量、真实 Notion paired A/B 和运行时观测四层边界。
+- 新增 `docs/evals/interview-review-evaluation-story-bank.md`，整理事实卡片、简历版本、STAR 口述和追问边界；所有数字均限定在当前 benchmark 范围内。
+- 更新 `agent-service/evals/README.md`，增加两份文档入口，并明确不新增重复 runner、不混合不同评测指标。
+- 修正 `stage-plan.md` 中历史遗留的 `runner 6/6`，与当前固定 fixture 实际 `7/7` 对齐。
+- 保持 API contract、Schema、业务代码、前端和生产 alias 不变。
+
+### 验收结果
+
+- 现有 Stage 13 内部 runner：`caseCount=7`、`passed=7`、`failed=0`、`passRate=1.0`。
+- 4 个带标准证据标注 case：candidate Recall@3、candidate MRR、personal citation precision 均为 `1.0`；unsupported citation rate 为 `0.0`。
+- 文档中真实 Notion A/B 结果与 2026-07-26 记录一致：9 页、41 条 metadata-driven query，页面 Recall@5 `0.8974 -> 1.0000`。
+- `npm run harness:check`：7 项通过，0 errors，0 warnings。
+- `git diff --check`：通过。
+
+### Gate 状态
+
+- [x] Gate E：沿用已有固定内部评测结果，不新增重复评测实现。
+- [x] Gate F：评测手册、对外故事库、README 索引和阶段历史口径已起草并更新。
+- [ ] 用户复核文档内容后，再决定是否将本闭环正式归档；AI 不代勾最终复核状态。
+
 ## 2026-07-27（Railway 测试部署：Go API + MySQL + 公开页数据）
 
 ### 今日目标
@@ -16,12 +44,15 @@
 - 公网 API 验证通过：`/api/health`、`/api/public/profile`、`/api/public/contacts`、`/api/public/skills`、`/api/public/projects`、`/api/public/projects/cream-design`、`/api/public/about/timeline`。
 - `lib/api/client.ts` 保留本地默认 `http://localhost:8080`，在 Vercel 未注入 `NEXT_PUBLIC_API_BASE` 时使用 Railway 测试 API；本地 `npm run type-check`、`GOCACHE=/tmp/personal-profile-go-cache go test ./...` 和远程 API 地址下 `npm run build` 均通过。
 - 提交 `e2c69a4` 推送到 GitHub `main` 后，Vercel 自动部署完成；首页、关于页、项目列表和 `cream-design` 项目详情均返回 200，并在 SSR HTML 中出现 Railway 数据。
+- 对比本地 Go API 与 Railway API 后发现本地后台多出百度实习记录 `entryId=实习`；新增 `backend/migrations/seed_008_about_timeline_baidu.sql`，将本地已公开的百度实习经历幂等同步到 Railway 测试库。
+- Railway `/api/public/about/timeline` 与 Vercel `/about` 已复验出现第三段实习：`前端开发实习生(AI应用方向)` / `百度在线网络技术（北京）有限公司`。
 
 ### Gate 状态
 
 - [x] Gate E：Railway Go API 健康检查、公开接口和公开数据条数通过。
 - [x] Gate E：前端类型检查、Go 全量测试和使用 Railway API 的 Next.js production build 通过。
 - [x] Gate E：Vercel 新部署后的首页、关于页、项目列表和项目详情公网验收通过；首页显示 profile/contact，关于页显示 skills/timeline/projects，项目列表显示 5 条。
+- [x] Gate E：本地后台与 Railway 时间线数据完成对比，百度实习记录同步后，Railway 和 Vercel About 页均显示 3 段实习。
 - [x] Gate F：本条日志和迁移顺序踩坑已记录；未记录凭据。
 
 ### 下一步

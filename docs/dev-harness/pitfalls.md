@@ -16,6 +16,22 @@ Railway 测试库按文件名顺序执行全量 SQL 时，`0007_interview_review
 
 部署前先在空库和已有库分别执行 migrations，再检查 profile、contact、skill、project、timeline 的条数；Vercel 每次更换后端地址时优先配置 `NEXT_PUBLIC_API_BASE`，迁移到自有服务器时只改环境变量，不改页面代码。
 
+## 2026-07-27：本地后台与 Railway 测试库数据漂移
+
+### 场景
+
+本地后台使用本机 MySQL，Railway 公开页使用 Railway MySQL。两边 API 契约一致，但本地后台已经新增百度实习经历，Railway 仍只有旧的 5 条时间线数据，因此 About 页只显示两段实习。
+
+### 解决方案
+
+- 先分别请求本地和 Railway 的 `GET /api/public/about/timeline`，按 `entryId`、标题、组织和公开状态比对，不凭页面截图猜测缺失原因。
+- 对新增的公开条目使用独立的增量 seed `seed_008_about_timeline_baidu.sql`，按 owner + entryId 幂等 upsert，不重灌或覆盖现有时间线。
+- 同步后同时验收 Railway API 和 Vercel About SSR HTML，确认公开接口过滤和前端分组都生效。
+
+### 下次如何避免
+
+后台新增公开内容后，部署前执行一次本地 / 测试库内容对账；数据迁移到自有服务器时，按增量 seed 文件顺序执行，避免只迁移 schema 而漏掉后台新增内容。
+
 ## 2026-07-26：定时同步的容器地址与 Elasticsearch refresh 窗口
 
 ### 场景
