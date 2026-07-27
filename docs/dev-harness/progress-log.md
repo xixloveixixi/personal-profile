@@ -46,6 +46,8 @@
 - 提交 `e2c69a4` 推送到 GitHub `main` 后，Vercel 自动部署完成；首页、关于页、项目列表和 `cream-design` 项目详情均返回 200，并在 SSR HTML 中出现 Railway 数据。
 - 对比本地 Go API 与 Railway API 后发现本地后台多出百度实习记录 `entryId=实习`；新增 `backend/migrations/seed_008_about_timeline_baidu.sql`，将本地已公开的百度实习经历幂等同步到 Railway 测试库。
 - Railway `/api/public/about/timeline` 与 Vercel `/about` 已复验出现第三段实习：`前端开发实习生(AI应用方向)` / `百度在线网络技术（北京）有限公司`。
+- 完成本地与 Railway 六张公开表的全量事务同步：同步前本地 / Railway 数量为 skills `34/32`、projects `6/5`，同步后两边均为 profile `1`、contacts `3`、skills `34`、site config `3`、projects `6`、timeline `6`。
+- `.env.local` 的 `NEXT_PUBLIC_API_BASE` 已切换为 Railway API，并重启本地 Next.js；本地 About 页已验证读取 Railway 数据。以后本地后台保存公开数据会直接写入 Railway 测试库。
 
 ### Gate 状态
 
@@ -53,6 +55,7 @@
 - [x] Gate E：前端类型检查、Go 全量测试和使用 Railway API 的 Next.js production build 通过。
 - [x] Gate E：Vercel 新部署后的首页、关于页、项目列表和项目详情公网验收通过；首页显示 profile/contact，关于页显示 skills/timeline/projects，项目列表显示 5 条。
 - [x] Gate E：本地后台与 Railway 时间线数据完成对比，百度实习记录同步后，Railway 和 Vercel About 页均显示 3 段实习。
+- [x] Gate E：六张公开表全量对账与事务同步通过，本地 Next.js 通过 Railway API 读取 About 数据。
 - [x] Gate F：本条日志和迁移顺序踩坑已记录；未记录凭据。
 
 ### 下一步

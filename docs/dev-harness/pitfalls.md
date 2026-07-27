@@ -32,6 +32,22 @@ Railway 测试库按文件名顺序执行全量 SQL 时，`0007_interview_review
 
 后台新增公开内容后，部署前执行一次本地 / 测试库内容对账；数据迁移到自有服务器时，按增量 seed 文件顺序执行，避免只迁移 schema 而漏掉后台新增内容。
 
+## 2026-07-27：本地后台切换远程 API 的边界
+
+### 场景
+
+前端只有一个 `NEXT_PUBLIC_API_BASE`，把本地后台切到 Railway 后，公开资料、学习数据和其他后台接口都会请求 Railway Go API；本地 Go API 和本地 Agent 仍连接本机 MySQL，不会自动看到 Railway 的私有数据。
+
+### 解决方案
+
+- 当前测试阶段把 Railway 作为本地后台的统一 API 目标，确保公开数据修改不再产生双库漂移。
+- 本地 Go API、Agent、MySQL、Elasticsearch 仍可运行，用于本地 Agent 与私有功能调试；涉及私有数据时先确认请求目标，不能把“本地服务运行”误认为“本地数据库与 Railway 已同步”。
+- 后续迁移到自有服务器时，只需要把 `NEXT_PUBLIC_API_BASE` 指向新的 Go API，并重新执行公开数据对账。
+
+### 下次如何避免
+
+如果需要同时维护本地私有数据和 Railway 私有数据，应拆分 API base 或增加显式同步工具；不要仅靠一份全局 `.env.local` 在两套数据库之间隐式切换。
+
 ## 2026-07-26：定时同步的容器地址与 Elasticsearch refresh 窗口
 
 ### 场景
