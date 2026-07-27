@@ -48,6 +48,17 @@ Railway 测试库按文件名顺序执行全量 SQL 时，`0007_interview_review
 
 如果需要同时维护本地私有数据和 Railway 私有数据，应拆分 API base 或增加显式同步工具；不要仅靠一份全局 `.env.local` 在两套数据库之间隐式切换。
 
+## 2026-07-27：NEXT_PUBLIC_API_BASE 切换后的旧浏览器脚本
+
+### 场景
+
+`NEXT_PUBLIC_API_BASE` 在 Next.js 构建的客户端脚本中会被注入。重启开发服务器后，已经打开的后台页面仍可能继续使用旧 bundle，导致用户以为已切到 Railway，实际写入了本地 Go API。
+
+### 解决方案
+
+- 修改 `.env.local` 或重启 Next.js 后，刷新后台页面并重新登录，再执行数据修改。
+- 用 Railway API 的 GET 接口和 Vercel 页面同时核对保存结果；不能只看本地后台的成功提示。
+
 ## 2026-07-26：定时同步的容器地址与 Elasticsearch refresh 窗口
 
 ### 场景

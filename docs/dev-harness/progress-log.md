@@ -48,6 +48,7 @@
 - Railway `/api/public/about/timeline` 与 Vercel `/about` 已复验出现第三段实习：`前端开发实习生(AI应用方向)` / `百度在线网络技术（北京）有限公司`。
 - 完成本地与 Railway 六张公开表的全量事务同步：同步前本地 / Railway 数量为 skills `34/32`、projects `6/5`，同步后两边均为 profile `1`、contacts `3`、skills `34`、site config `3`、projects `6`、timeline `6`。
 - `.env.local` 的 `NEXT_PUBLIC_API_BASE` 已切换为 Railway API，并重启本地 Next.js；本地 About 页已验证读取 Railway 数据。以后本地后台保存公开数据会直接写入 Railway 测试库。
+- 发现切换 API 地址后仍打开的后台浏览器页面保留旧客户端脚本，CSDN 修改先写入本地 MySQL；已直接修正 Railway `public_contact` 记录并复验 Railway API、Vercel 首页均显示 CSDN。
 
 ### Gate 状态
 
