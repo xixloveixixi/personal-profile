@@ -21,30 +21,6 @@ services:
     networks:
       - app-network
 
-  elasticsearch:
-    profiles: ["es"]
-    build:
-      context: ./elasticsearch
-      dockerfile: Dockerfile
-    image: personal-profile-elasticsearch:8.15.3-ik
-    environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      xpack.security.enrollment.enabled: "false"
-      bootstrap.memory_lock: "true"
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
-    ports:
-      - "9200:9200"
-    volumes:
-      - elasticsearch_data:/usr/share/elasticsearch/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
-    networks:
-      - app-network
-
   backend:
     build:
       context: ./backend
@@ -54,55 +30,8 @@ services:
     environment:
       BACKEND_DB_DSN: "pp_app:pp_dev_pwd@tcp(mysql:3306)/personal_profile?charset=utf8mb4&parseTime=True&loc=Local"
       JWT_SECRET: dev-secret
-      AGENT_SERVICE_URL: http://agent:8000
     depends_on:
       mysql:
-        condition: service_healthy
-    networks:
-      - app-network
-
-  agent:
-    build:
-      context: ./agent-service
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
-    environment:
-      AGENT_DB_DSN: "mysql+pymysql://pp_app:pp_dev_pwd@mysql:3306/personal_profile?charset=utf8mb4"
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
-      GO_BACKEND_URL: http://backend:8080
-      NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID: ${NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID:-fixture-private}
-      NOTION_TOKEN: ${NOTION_TOKEN:-}
-      ELASTICSEARCH_ENABLED: ${ELASTICSEARCH_ENABLED:-false}
-      ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
-      ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
-      ELASTICSEARCH_INDEX_ALIAS: ${ELASTICSEARCH_INDEX_ALIAS:-private_notion_chunks_current}
-      ELASTICSEARCH_INDEX_VERSION: ${ELASTICSEARCH_INDEX_VERSION:-v1}
-    depends_on:
-      mysql:
-        condition: service_healthy
-      backend:
-        condition: service_started
-    networks:
-      - app-network
-
-  notion-sync:
-    profiles: ["es"]
-    build:
-      context: ./agent-service
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID: ${NOTION_INTERVIEW_KNOWLEDGE_DATABASE_ID:-fixture-private}
-      NOTION_TOKEN: ${NOTION_TOKEN:-}
-      ELASTICSEARCH_URL: ${ELASTICSEARCH_SYNC_URL:-http://elasticsearch:9200}
-      ELASTICSEARCH_API_KEY: ${ELASTICSEARCH_API_KEY:-}
-      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_deterministic}
-      OWNER_ID: ${OWNER_ID:-1}
-      NOTION_SYNC_INTERVAL_HOURS: ${NOTION_SYNC_INTERVAL_HOURS:-36}
-    command: ["python", "-m", "scripts.sync_notion_index_v2", "--loop"]
-    depends_on:
-      elasticsearch:
         condition: service_healthy
     networks:
       - app-network
@@ -115,18 +44,14 @@ services:
       - "3000:3000"
     environment:
       NEXT_PUBLIC_API_BASE: http://backend:8080
-      NEXT_PUBLIC_AGENT_SERVICE_URL: http://agent:8000
     depends_on:
       backend:
-        condition: service_started
-      agent:
         condition: service_started
     networks:
       - app-network
 
 volumes:
   mysql_data:
-  elasticsearch_data:
 
 networks:
   app-network:

@@ -70,9 +70,6 @@ var DB = DBConfig{
 	ConnMaxLifetime: time.Hour,
 }
 
-// AgentServiceInternalToken 用于 Go 后端调用 Agent 的内部解析接口。
-var AgentServiceInternalToken = getEnv("AGENT_INTERNAL_SERVICE_TOKEN", "dev-internal-token")
-
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

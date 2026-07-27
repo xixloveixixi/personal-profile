@@ -22,18 +22,6 @@ const menuItems = [
   { key: '/admin/about/timeline', label: <Link href="/admin/about/timeline">时间线管理</Link> },
   { key: '/admin/projects', label: <Link href="/admin/projects">项目管理</Link> },
   { key: '/admin/site-config', label: <Link href="/admin/site-config">站点配置</Link> },
-  {
-    key: '/admin/learning',
-    label: '学习工作台',
-    children: [
-      { key: '/admin/learning', label: <Link href="/admin/learning">概览</Link> },
-      { key: '/admin/learning/goals', label: <Link href="/admin/learning/goals">学习目标</Link> },
-      { key: '/admin/learning/plans', label: <Link href="/admin/learning/plans">学习计划</Link> },
-      { key: '/admin/learning/interview-reviews', label: <Link href="/admin/learning/interview-reviews">面试复盘</Link> },
-      { key: '/admin/learning/memory', label: <Link href="/admin/learning/memory">长期记忆</Link> },
-      { key: '/admin/learning/chat', label: <Link href="/admin/learning/chat">AI 教练</Link> },
-    ],
-  },
 ]
 
 export default function AdminLayout({ children }: { children: ReactNode }) {

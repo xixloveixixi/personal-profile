@@ -1,24 +1,22 @@
 # Personal Profile
 
-Personal Profile is a full-stack personal site and learning workspace. It combines a public portfolio/blog, an owner-only admin console, a Go API backed by MySQL, and a Python Learning Coach agent service.
+Personal Profile is a full-stack personal site. It combines a public portfolio/blog, an owner-only admin console, and a Go API backed by MySQL.
 
 ## Features
 
 - Public personal homepage with profile, contact links, skills, timeline, projects, blog, and Daily notes.
 - Notion-powered blog and Daily content, kept outside the product database.
-- Admin console for profile, contacts, skills, site config, projects, timeline, and learning data.
+- Admin console for profile, contacts, skills, site config, projects, and timeline data.
 - Go backend with Gin, GORM, MySQL, JWT authentication, and owner role checks.
-- Learning workspace for goals, plans, tasks, progress logs, and AI-assisted plan generation.
-- Python Agent service with FastAPI, LangGraph, DeepSeek-compatible chat, SSE streaming, and conversation history.
+- Public AI chat backed by the site's public knowledge base.
 - Lightweight development harness under `docs/dev-harness` for stage planning, API/schema contracts, progress logs, and pitfalls.
 
 ## Tech Stack
 
 - Frontend: Next.js 14 App Router, React 18, TypeScript, Tailwind CSS, Ant Design, Zustand.
 - Backend: Go, Gin, GORM, MySQL, JWT.
-- Agent service: Python, FastAPI, LangGraph, LangChain OpenAI-compatible client, SSE.
 - Content: Notion for blog and Daily entries.
-- Deployment: Vercel for the frontend, Docker/Docker Compose for full-stack local orchestration.
+- Deployment: Vercel for the frontend, Docker/Docker Compose for local orchestration.
 
 ## Repository Structure
 
@@ -31,7 +29,6 @@ backend/                Go API service
   internal/             config, db, handler, middleware, model, repository, response
   migrations/           MySQL schema and seed SQL
   docs/api.md           Backend API notes and curl examples
-agent-service/          Python Learning Coach service
 docs/dev-harness/       Stage plan, contracts, progress log, pitfalls, and harness state
 docs/superpowers/specs/ Design specs produced during feature planning
 scripts/                Harness checks, evaluation scripts, and utility scripts
@@ -42,7 +39,6 @@ public/                 Static assets
 
 - Node.js 20+ and npm.
 - Go 1.22+.
-- Python 3.9+ for the current agent-service code path.
 - MySQL 8 or 9.
 - Docker and Docker Compose if you want to run the full stack in containers.
 
@@ -54,7 +50,6 @@ Frontend `.env.local`:
 
 ```bash
 NEXT_PUBLIC_API_BASE=http://localhost:8080
-NEXT_PUBLIC_AGENT_SERVICE_URL=http://localhost:8000
 NOTION_TOKEN=your_notion_integration_token
 NOTION_DATABASE_ID=your_blog_database_id
 NOTION_DAILY_DATABASE_ID=your_daily_database_id
@@ -65,18 +60,7 @@ Go backend:
 ```bash
 BACKEND_DB_DSN='pp_app:pp_dev_pwd@tcp(127.0.0.1:3306)/personal_profile?charset=utf8mb4&parseTime=True&loc=Local'
 JWT_SECRET=dev-secret
-AGENT_SERVICE_URL=http://localhost:8000
 BACKEND_CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-```
-
-Agent service:
-
-```bash
-DEEPSEEK_API_KEY=your_deepseek_api_key
-DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-DEEPSEEK_MODEL=deepseek-chat
-AGENT_DB_DSN='mysql+pymysql://pp_app:pp_dev_pwd@127.0.0.1:3306/personal_profile?charset=utf8mb4'
-BACKEND_URL=http://localhost:8080
 ```
 
 ## Local Development
@@ -100,22 +84,11 @@ cd backend
 go run ./cmd/server
 ```
 
-Start the Python agent service:
-
-```bash
-cd agent-service
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
-
 Open:
 
 - Public site: http://localhost:3000
 - Admin console: http://localhost:3000/admin/login
 - Go API health check: http://localhost:8080/api/health
-- Agent service health check: http://localhost:8000/health
 
 ## Database Setup
 
@@ -143,17 +116,16 @@ Additional feature migrations and seeds live in the same directory. Check `docs/
 
 ## Docker Compose
 
-Run the full stack:
+Run the site and API stack:
 
 ```bash
-DEEPSEEK_API_KEY=your_deepseek_api_key docker compose up --build
+docker compose up --build
 ```
 
 Services:
 
 - Frontend: http://localhost:3000
 - Backend: http://localhost:8080
-- Agent: http://localhost:8000
 - MySQL: localhost:3306
 
 ## Useful Commands
@@ -166,8 +138,6 @@ npm run harness:check    # Validate lightweight harness consistency
 
 cd backend && go test ./...
 cd backend && go build ./...
-
-cd agent-service && python3 -m py_compile app/main.py app/api/chat.py app/api/generate.py
 ```
 
 ## Development Workflow
@@ -190,7 +160,7 @@ npm run harness:check
 
 - Blog posts are read from the configured Notion blog database.
 - Daily notes are read from the configured Notion Daily database.
-- Public profile, contacts, skills, timeline, projects, and learning workspace data are managed through the Go backend and MySQL.
+- Public profile, contacts, skills, timeline, and projects are managed through the Go backend and MySQL.
 
 ## License
 
