@@ -4,7 +4,6 @@ import { LinkOutlined } from '@ant-design/icons'
 import { iconMap } from '@/components/icons/SocialIcons'
 import { Typography, Space, Tag, Tooltip } from 'antd'
 import LightRays from '@/components/background/LightRays'
-import ChatWindow from '@/components/chat/ChatWindow'
 import type { PublicContact, PublicProfile } from '@/lib/api/public'
 
 const { Title, Paragraph, Text } = Typography
@@ -88,9 +87,6 @@ export default function HomeClient({ contacts, profile }: HomeClientProps) {
             })}
           </Space>
         </div>
-
-      {/* 聊天窗口组件 */}
-      <ChatWindow />
     </div>
   )
 }
