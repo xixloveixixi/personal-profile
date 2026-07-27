@@ -70,7 +70,12 @@ CREATE TABLE IF NOT EXISTS interview_review_citation (
 
 SET @stage13_add_review_column = (
   SELECT IF(
-    COUNT(*) = 0,
+    COUNT(*) = 0 AND EXISTS (
+      SELECT 1
+      FROM information_schema.tables
+      WHERE table_schema = DATABASE()
+        AND table_name = 'knowledge_suggestion'
+    ),
     'ALTER TABLE knowledge_suggestion ADD COLUMN source_interview_review_id BIGINT UNSIGNED NULL COMMENT ''source interview_review id'' AFTER source_message_id',
     'SELECT 1'
   )
@@ -85,7 +90,12 @@ DEALLOCATE PREPARE stage13_stmt;
 
 SET @stage13_add_review_index = (
   SELECT IF(
-    COUNT(*) = 0,
+    COUNT(*) = 0 AND EXISTS (
+      SELECT 1
+      FROM information_schema.tables
+      WHERE table_schema = DATABASE()
+        AND table_name = 'knowledge_suggestion'
+    ),
     'ALTER TABLE knowledge_suggestion ADD KEY idx_owner_review_status (owner_id, source_interview_review_id, status)',
     'SELECT 1'
   )

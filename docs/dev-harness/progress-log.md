@@ -1,5 +1,35 @@
 # 研发 Harness 进度日志
 
+## 2026-07-27（Railway 测试部署：Go API + MySQL + 公开页数据）
+
+### 今日目标
+
+- 将 Go API 和公开页依赖的 MySQL 数据部署到 Railway 测试项目。
+- 补齐首页、关于页和项目页所需的公开数据，并验证 Vercel 构建可以读取远程 API。
+
+### 今日完成
+
+- Railway 项目 `personal-profile-test` 的 `api` 服务和 MySQL 均在线；API 地址为 `https://api-production-64b7.up.railway.app`。
+- 重新执行剩余 migration，修复 `knowledge_suggestion` 扩展的执行顺序兼容性，以及 `learning_goal.progress_percent` 删除的幂等性。
+- 新增 `backend/migrations/seed_007_public_profile.sql`，补齐公开 profile，并按 `owner_id` 做幂等 upsert。
+- Railway 测试库公开数据条数：profile `1`、contacts `3`、skills `32`、projects `5`、about timeline `5`。
+- 公网 API 验证通过：`/api/health`、`/api/public/profile`、`/api/public/contacts`、`/api/public/skills`、`/api/public/projects`、`/api/public/projects/cream-design`、`/api/public/about/timeline`。
+- `lib/api/client.ts` 保留本地默认 `http://localhost:8080`，在 Vercel 未注入 `NEXT_PUBLIC_API_BASE` 时使用 Railway 测试 API；本地 `npm run type-check`、`GOCACHE=/tmp/personal-profile-go-cache go test ./...` 和远程 API 地址下 `npm run build` 均通过。
+- 当前线上 Vercel 仍是旧部署，尚未包含本闭环代码；下一步通过 GitHub-Vercel 自动部署链路发布并验收三页。
+
+### Gate 状态
+
+- [x] Gate E：Railway Go API 健康检查、公开接口和公开数据条数通过。
+- [x] Gate E：前端类型检查、Go 全量测试和使用 Railway API 的 Next.js production build 通过。
+- [ ] Gate E：Vercel 新部署后的首页、关于页和项目页浏览器验收待完成。
+- [x] Gate F：本条日志和迁移顺序踩坑已记录；未记录凭据。
+
+### 下一步
+
+- 提交并推送部署配置，等待 Vercel 自动部署完成。
+- 验收 `https://personal-profile-8gv4.vercel.app/`、`/about`、`/portfolio` 是否展示 Railway 数据。
+- 公开页闭环完成后，再单独推进 Agent、Elasticsearch、Notion sync 和 memory outbox worker。
+
 ## 2026-07-26（Stage 13：独立 v1 baseline 与真实 Notion v1/v2 A/B 完成）
 
 ### 今日目标

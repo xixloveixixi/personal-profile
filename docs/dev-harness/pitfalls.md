@@ -1,5 +1,21 @@
 # 研发 Harness 踩坑记录
 
+## 2026-07-27：Railway migration 顺序与 Vercel API 地址
+
+### 场景
+
+Railway 测试库按文件名顺序执行全量 SQL 时，`0007_interview_review.sql` 可能早于 `knowledge_suggestion` 基础表执行；后续删除字段的 migration 也可能在已有环境中重复执行。与此同时，Vercel 构建环境没有本机 `localhost:8080`，未配置 `NEXT_PUBLIC_API_BASE` 时公开页会静默降级成 fallback。
+
+### 解决方案
+
+- 对跨阶段字段和索引扩展使用 `information_schema` 检查，并把基础表创建后的补充字段放到带时间戳的独立 migration；删除字段同样做存在性检查。
+- 将公开 profile 作为独立、幂等的 `seed_007_public_profile.sql`，避免线上数据库只剩联系人、技能和项目数据。
+- `lib/api/client.ts` 继续允许 `NEXT_PUBLIC_API_BASE` 覆盖；当 Vercel 未注入该变量时，生产构建临时回退到 Railway 测试 API，本地开发仍回退到 `http://localhost:8080`。
+
+### 下次如何避免
+
+部署前先在空库和已有库分别执行 migrations，再检查 profile、contact、skill、project、timeline 的条数；Vercel 每次更换后端地址时优先配置 `NEXT_PUBLIC_API_BASE`，迁移到自有服务器时只改环境变量，不改页面代码。
+
 ## 2026-07-26：定时同步的容器地址与 Elasticsearch refresh 窗口
 
 ### 场景

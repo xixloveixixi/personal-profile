@@ -1,5 +1,8 @@
 const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE ?? 'http://localhost:8080'
+  process.env.NEXT_PUBLIC_API_BASE ??
+  (process.env.VERCEL
+    ? 'https://api-production-64b7.up.railway.app'
+    : 'http://localhost:8080')
 
 export class ApiError extends Error {
   constructor(
