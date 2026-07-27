@@ -15,20 +15,20 @@
 - Railway 测试库公开数据条数：profile `1`、contacts `3`、skills `32`、projects `5`、about timeline `5`。
 - 公网 API 验证通过：`/api/health`、`/api/public/profile`、`/api/public/contacts`、`/api/public/skills`、`/api/public/projects`、`/api/public/projects/cream-design`、`/api/public/about/timeline`。
 - `lib/api/client.ts` 保留本地默认 `http://localhost:8080`，在 Vercel 未注入 `NEXT_PUBLIC_API_BASE` 时使用 Railway 测试 API；本地 `npm run type-check`、`GOCACHE=/tmp/personal-profile-go-cache go test ./...` 和远程 API 地址下 `npm run build` 均通过。
-- 当前线上 Vercel 仍是旧部署，尚未包含本闭环代码；下一步通过 GitHub-Vercel 自动部署链路发布并验收三页。
+- 提交 `e2c69a4` 推送到 GitHub `main` 后，Vercel 自动部署完成；首页、关于页、项目列表和 `cream-design` 项目详情均返回 200，并在 SSR HTML 中出现 Railway 数据。
 
 ### Gate 状态
 
 - [x] Gate E：Railway Go API 健康检查、公开接口和公开数据条数通过。
 - [x] Gate E：前端类型检查、Go 全量测试和使用 Railway API 的 Next.js production build 通过。
-- [ ] Gate E：Vercel 新部署后的首页、关于页和项目页浏览器验收待完成。
+- [x] Gate E：Vercel 新部署后的首页、关于页、项目列表和项目详情公网验收通过；首页显示 profile/contact，关于页显示 skills/timeline/projects，项目列表显示 5 条。
 - [x] Gate F：本条日志和迁移顺序踩坑已记录；未记录凭据。
 
 ### 下一步
 
 - 提交并推送部署配置，等待 Vercel 自动部署完成。
 - 验收 `https://personal-profile-8gv4.vercel.app/`、`/about`、`/portfolio` 是否展示 Railway 数据。
-- 公开页闭环完成后，再单独推进 Agent、Elasticsearch、Notion sync 和 memory outbox worker。
+- 公开页闭环完成；下一闭环单独推进 Agent、Elasticsearch、Notion sync 和 memory outbox worker。
 
 ## 2026-07-26（Stage 13：独立 v1 baseline 与真实 Notion v1/v2 A/B 完成）
 
