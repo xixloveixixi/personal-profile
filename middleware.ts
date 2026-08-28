@@ -11,10 +11,18 @@ export function middleware(request: NextRequest) {
     return new NextResponse('Not Found', { status: 404 })
   }
 
-  const token = request.cookies.get('admin-token')?.value
-  if (!token) {
-    return NextResponse.redirect(new URL('/admin/login', request.url))
+  const isProtectedAdminRoute =
+    request.nextUrl.pathname === '/admin' ||
+    (request.nextUrl.pathname.startsWith('/admin/') &&
+      request.nextUrl.pathname !== '/admin/login')
+
+  if (isProtectedAdminRoute) {
+    const token = request.cookies.get('admin-token')?.value
+    if (!token) {
+      return NextResponse.redirect(new URL('/admin/login', request.url))
+    }
   }
+
   return NextResponse.next()
 }
 
