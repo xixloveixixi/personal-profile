@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
 export function middleware(request: NextRequest) {
-  const maintenanceMode = process.env.VERCEL_MAINTENANCE_MODE === 'true'
+  const maintenanceMode =
+    process.env.VERCEL_MAINTENANCE_MODE === 'true' ||
+    request.nextUrl.hostname.endsWith('.vercel.app')
   if (maintenanceMode && request.nextUrl.pathname !== '/maintenance') {
     return NextResponse.rewrite(new URL('/maintenance', request.url))
   }

@@ -6,7 +6,9 @@ Keep the existing Vercel URLs usable while the full site runs on the server at `
 
 ## Design
 
-- A Vercel-only `VERCEL_MAINTENANCE_MODE=true` environment variable enables maintenance mode.
+- The default `*.vercel.app` deployment hostname always enables maintenance mode. A
+  `VERCEL_MAINTENANCE_MODE=true` environment variable also enables it for any
+  additional Vercel custom domain.
 - Middleware rewrites all page routes to `/maintenance` while preserving the browser URL.
 - Static assets, Next internals, and the maintenance route remain available.
 - The maintenance page explains the service migration and links to the live server.
@@ -14,4 +16,5 @@ Keep the existing Vercel URLs usable while the full site runs on the server at `
 
 ## Recovery
 
-Set `VERCEL_MAINTENANCE_MODE=false` or remove it from Vercel, then redeploy. The middleware will resume normal routing.
+Remove the Vercel-hostname check and set `VERCEL_MAINTENANCE_MODE=false` or remove
+it from Vercel, then redeploy. The middleware will resume normal routing.
