@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
 export function middleware(request: NextRequest) {
+  const maintenanceMode = process.env.VERCEL_MAINTENANCE_MODE === 'true'
+  if (maintenanceMode && request.nextUrl.pathname !== '/maintenance') {
+    return NextResponse.rewrite(new URL('/maintenance', request.url))
+  }
+
   if (request.nextUrl.pathname === '/daily' || request.nextUrl.pathname === '/daily/') {
     return new NextResponse('Not Found', { status: 404 })
   }
@@ -14,5 +19,7 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/daily/:path*', '/admin', '/admin/((?!login).*)'],
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|icons/|manifest.json|sw.js|workbox-).*)',
+  ],
 }
