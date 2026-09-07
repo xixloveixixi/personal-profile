@@ -5193,3 +5193,5 @@
 - 使用服务器专用 `docker-compose.override.yml` 将个人主页入口改为 `3000:80`（Docker Nginx），frontend/backend/MySQL 取消宿主机端口映射；浏览器通过同源 `/api` 访问 Go API。
 - 服务器构建因依赖下载长时间等待未完成，已终止悬挂构建但保留旧服务；随后导入本地已验证的 frontend/backend 镜像并以 `--no-build` 完成切换。
 - 验证：服务器 `docker compose ps` 中 mysql/backend/frontend healthy、nginx running；`http://106.54.21.252:3000/` 返回 200，`/api/health` 返回成功，`18080` 无监听，宿主机 `80` 仍返回原站点。
+- 登录排障：浏览器同源请求仍携带 `Origin`，后端 CORS 中间件未配置服务器入口地址时返回 403 空响应，前端表现为 `Unexpected end of JSON input`。
+- 已在服务器专用 override 中加入 `BACKEND_CORS_ALLOWED_ORIGINS=http://106.54.21.252:3000` 并重建 backend；预检请求返回 204 且包含匹配的 `Access-Control-Allow-Origin`。

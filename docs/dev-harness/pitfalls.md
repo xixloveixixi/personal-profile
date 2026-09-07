@@ -2093,6 +2093,19 @@ OpenCloudOS 上已有运行中的 Compose 容器和未提交修改。执行 `doc
 将镜像构建与服务器部署解耦：本地/CI 产出固定镜像，服务器只负责拉取或导入镜像和运行；
 生产 Compose 保留可回滚的配置备份与数据备份。
 
+## Nginx 同源入口仍需配置后端 CORS 白名单
+
+### 场景
+
+Nginx 将页面和 `/api` 统一到同一地址后，浏览器请求仍可能携带 `Origin`。如果 Go 后端的 CORS
+中间件主动校验 Origin 且未包含该入口地址，会返回无响应体的 403，前端解析响应时显示
+`Unexpected end of JSON input`。
+
+### 解决方案
+
+在部署环境的 Compose override 中将实际浏览器入口加入 `BACKEND_CORS_ALLOWED_ORIGINS`。统一入口
+消除了跨域地址差异，但不会绕过后端已有的安全校验。
+
 ## Docker MySQL 初始化中文 SQL 必须在文件内声明 utf8mb4
 
 ### 场景
