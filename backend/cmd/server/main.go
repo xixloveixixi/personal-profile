@@ -20,12 +20,14 @@ func main() {
 	}
 
 	r := gin.Default()
-	r.Use(cors.New(cors.Config{
-		AllowOriginFunc:  config.IsAllowedCORSOrigin,
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
-		AllowCredentials: true,
-	}))
+	if config.CORSEnabled {
+		r.Use(cors.New(cors.Config{
+			AllowOriginFunc:  config.IsAllowedCORSOrigin,
+			AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+			AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
+			AllowCredentials: true,
+		}))
+	}
 	router.Setup(r, gormDB)
 
 	addr := ":" + getEnv("PORT", "8080")

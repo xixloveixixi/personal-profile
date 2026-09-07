@@ -2103,8 +2103,8 @@ Nginx 将页面和 `/api` 统一到同一地址后，浏览器请求仍可能携
 
 ### 解决方案
 
-在部署环境的 Compose override 中将实际浏览器入口加入 `BACKEND_CORS_ALLOWED_ORIGINS`。统一入口
-消除了跨域地址差异，但不会绕过后端已有的安全校验。
+在部署环境的 Compose override 中设置 `BACKEND_CORS_ENABLED=false`，让仅暴露 Nginx 的同源部署
+跳过后端跨域拦截；本地直连开发保持默认开启，并继续使用明确的 `BACKEND_CORS_ALLOWED_ORIGINS`。
 
 ## Docker MySQL 初始化中文 SQL 必须在文件内声明 utf8mb4
 

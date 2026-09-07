@@ -5194,4 +5194,4 @@
 - 服务器构建因依赖下载长时间等待未完成，已终止悬挂构建但保留旧服务；随后导入本地已验证的 frontend/backend 镜像并以 `--no-build` 完成切换。
 - 验证：服务器 `docker compose ps` 中 mysql/backend/frontend healthy、nginx running；`http://106.54.21.252:3000/` 返回 200，`/api/health` 返回成功，`18080` 无监听，宿主机 `80` 仍返回原站点。
 - 登录排障：浏览器同源请求仍携带 `Origin`，后端 CORS 中间件未配置服务器入口地址时返回 403 空响应，前端表现为 `Unexpected end of JSON input`。
-- 已在服务器专用 override 中加入 `BACKEND_CORS_ALLOWED_ORIGINS=http://106.54.21.252:3000` 并重建 backend；预检请求返回 204 且包含匹配的 `Access-Control-Allow-Origin`。
+- 已将 CORS 中间件改为可配置启用；服务器专用 override 设置 `BACKEND_CORS_ENABLED=false` 并重建 backend。通过 Nginx 的登录请求返回结构化 JSON，不再因 Origin 校验产生空 403。

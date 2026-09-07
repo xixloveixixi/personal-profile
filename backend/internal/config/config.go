@@ -21,6 +21,9 @@ const (
 // CORSAllowedOrigins 允许访问后端 API 的明确前端源。
 var CORSAllowedOrigins = getEnvList("BACKEND_CORS_ALLOWED_ORIGINS", nil)
 
+// CORSEnabled 控制是否启用跨域请求校验。生产通过 Nginx 提供同源入口时可关闭。
+var CORSEnabled = getEnvBool("BACKEND_CORS_ENABLED", true)
+
 // IsAllowedCORSOrigin 判断请求来源是否允许访问后端 API。
 func IsAllowedCORSOrigin(origin string) bool {
 	for _, allowedOrigin := range CORSAllowedOrigins {
@@ -84,6 +87,18 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(v)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
 
 func getEnvList(key string, fallback []string) []string {
