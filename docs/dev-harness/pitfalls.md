@@ -2049,3 +2049,65 @@ TechSpar 同时包含录音、说话人识别、语音转写、模拟面试和�
 ### 下次如何避免
 
 先按“文档提取 → 自由文本 Q&A 校正 → 简历/Notion 检索 → 逐题分析 → 整体总结 → pending 行动”的最小闭环冻结 API/schema，再评估是否存在足够复杂的交互状态需要图编排；不要因为参考项目使用了 Agent 图就复制其全部运行时模型。
+## Docker Hub 不可达时不要将镜像拉取失败误判为 Compose 配置错误
+
+### 场景
+
+本地 Docker Desktop 拉取 `nginx:1.27-alpine` 时，`registry-1.docker.io:443` 连接超时；
+`docker compose up -d --build` 因此无法创建 Nginx 容器，但 `docker compose config` 已通过。
+
+### 原因
+
+Compose 配置解析、镜像构建和镜像仓库网络连通性是三个独立步骤。Docker Hub 国际网络不可达时，
+即使 Nginx 配置和 Compose 语法正确，镜像仍无法拉取。
+
+### 解决方案
+
+- 先运行 `docker compose config` 验证 YAML 与资源引用，再单独 `docker pull` 验证镜像来源。
+- 本机使用可达镜像站 `docker.m.daocloud.io/library/nginx:1.27-alpine`，并将已验证的
+  `sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10` 固定在 Compose 中。
+- 服务器部署前单独验证该服务器可访问的镜像源；不要假定本机和服务器具有相同网络条件。
+
+### 下次如何避免
+
+部署前先验证所有新增基础镜像的拉取路径，并记录来源与 Digest。出现拉取失败时，先排查网络和
+镜像仓库，再排查应用配置。
+
+## 服务器原地升级时不要用远程构建结果替代旧服务验收
+
+### 场景
+
+OpenCloudOS 上已有运行中的 Compose 容器和未提交修改。执行 `docker compose up -d --build`
+时，服务器构建过程长时间停留在依赖下载，旧容器仍正常运行。
+
+### 解决方案
+
+- 构建前先备份远程 Compose 文件和 MySQL 逻辑数据，保持旧服务继续提供流量。
+- 构建超时只终止构建进程，不执行 `down -v` 或停止旧数据库。
+- 在兼容的同架构环境构建并验证镜像后，通过 `docker save | ssh docker load` 导入服务器，
+  再执行 `docker compose up -d --no-build` 完成可控切换。
+- 切换后同时验证新入口、健康接口、旧端口关闭情况和宿主机既有站点，不能只看容器状态。
+
+### 下次如何避免
+
+将镜像构建与服务器部署解耦：本地/CI 产出固定镜像，服务器只负责拉取或导入镜像和运行；
+生产 Compose 保留可回滚的配置备份与数据备份。
+
+## Docker MySQL 初始化中文 SQL 必须在文件内声明 utf8mb4
+
+### 场景
+
+Docker MySQL 首次创建空数据卷时自动执行 `docker-entrypoint-initdb.d` 中的 migration/seed。
+表列虽然是 `utf8mb4`，但未声明连接字符集的中文 SQL 会被默认 `latin1` 客户端错误解析，最终 API
+和页面显示 `è…` 形式的乱码。
+
+### 解决方案
+
+- 每个包含中文 SQL 字面量的 migration/seed 在第一条可执行语句使用 `SET NAMES utf8mb4;`。
+- 重建前先用 `mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces` 备份。
+- 空卷重建后同时验证表列、`HEX(中文字段)`、API JSON 与浏览器页面；仅看表默认字符集不够。
+
+### 下次如何避免
+
+不要依赖 Docker MySQL entrypoint 客户端的默认字符集。新增中文种子数据时，将 `SET NAMES utf8mb4;`
+作为 SQL 文件固定模板的一部分，并在干净数据卷上验证一次。

@@ -5156,3 +5156,40 @@
 ### 下一步
 
 - 当前本机 `notion-sync` 已运行；生产部署需用目标环境的 `NOTION_TOKEN`、database ID、embedding 和 `ELASTICSEARCH_SYNC_URL` 注入后启用 `docker compose --profile es up -d notion-sync`。
+## 2026-08-28（博客详情内容读取兜底修复）
+
+- 修复 Notion 博客详情页在 block children 为空或读取异常时显示空内容的问题。
+- `app/blog/[slug]/page.tsx` 保留 Notion block renderer，并在无 blocks 时回退到 `pageToMarkdown` + `react-markdown` 渲染；两种读取方式都不可用时显示明确的加载失败提示。
+- 验证：`npm run type-check` 通过；`npm run harness:check` 通过（0 errors）。
+- 进一步修复大文章读取：Notion block tree 改为串行递归，避免 `Promise.all` 请求突发；对 429/5xx 增加最多 4 次指数退避重试。
+- 再次验证：`npm run type-check`、`npm run harness:check` 均通过。
+
+## 2026-09-07（本地 Nginx 同源代理）
+
+- Docker Compose 新增 Nginx 网关：宿主机只发布 `80` 端口，`/` 转发到 Next.js，`/api/` 转发到 Go backend。
+- frontend、backend 和 MySQL 已取消宿主机端口映射；容器间继续使用 `frontend:3000`、`backend:8080`、`mysql:3306`。
+- 浏览器 API client 默认使用同源相对路径；Next.js Server Component 通过非公开 `INTERNAL_API_BASE=http://backend:8080` 访问内部 API。
+- 验证：`docker compose config`、Nginx `nginx -t`、`docker compose ps`、`GET http://localhost/`、`GET http://localhost/api/health` 和 `POST http://localhost/api/auth/login` 均成功；原 `3001`、`8081`、`3307` 宿主机端口均不可连接。
+- `npm run harness:check` 通过（0 errors）。下一步须由用户确认本地网关闭环后，再开始服务器部署、HTTPS 与备份恢复闭环。
+
+## 2026-09-07（本地 MySQL 编码重置前备份）
+
+- 已确认中文乱码发生在数据库既有数据写入阶段，不是 Nginx 或浏览器响应编码问题；表列仍为 `utf8mb4`，但公开资料字段保存的是错误转码后的字节。
+- 当前数据库的完整逻辑备份为 `backups/personal_profile_pre_utf8_reset_complete_20260907_170337.sql`；导出使用 `mysqldump --default-character-set=utf8mb4 --single-transaction --routines --events --set-charset --no-tablespaces`，以规避应用账号缺少 `PROCESS` 权限的问题。
+- 验证：导出以 `Dump completed` 结束，源库与备份均包含 8 张业务表。`backups/` 已加入 Git 忽略，防止导出数据被提交。
+- 尚未删除 MySQL 数据卷；须待用户确认备份闭环后，才执行 UTF-8 初始化与数据卷重建。
+
+## 2026-09-07（本地 MySQL UTF-8 重建）
+
+- 在缺失声明的中文 migration/seed 文件首行补充 `SET NAMES utf8mb4;`，确保 Docker MySQL 初始化客户端以 UTF-8 解析后续中文 SQL。
+- 用户确认完整备份后，已执行 `docker compose down -v`，只删除 `personal-profile_mysql_data`；未删除 `learning-workbench_mysql_data`、Docker 镜像、备份 SQL 或宿主机 MySQL。
+- 重建后验证：MySQL `display_name` 原始字节为 `E8928BE4B999E88FA5`，Go `GET /api/public/profile` 返回正常中文，`http://localhost/` 返回 `Content-Type: text/html; charset=utf-8`，四个 Compose 服务均为健康或运行状态。
+- 首次空卷初始化时 backend 会在 MySQL 临时初始化服务器结束前短暂连接失败；其内置重启策略会重试，待 MySQL ready 后健康检查恢复。
+- 用户已在浏览器刷新 `http://localhost/`，确认中文页面显示正常。
+
+## 2026-09-07（OpenCloudOS 原地部署 Nginx 同源入口）
+
+- 基于服务器现有 `/opt/personal-profile` 部署原地升级；先创建了远程 Compose 配置备份和 MySQL 逻辑备份，未删除生产数据卷，未修改宝塔宿主机 Nginx/Maker 网站。
+- 使用服务器专用 `docker-compose.override.yml` 将个人主页入口改为 `3000:80`（Docker Nginx），frontend/backend/MySQL 取消宿主机端口映射；浏览器通过同源 `/api` 访问 Go API。
+- 服务器构建因依赖下载长时间等待未完成，已终止悬挂构建但保留旧服务；随后导入本地已验证的 frontend/backend 镜像并以 `--no-build` 完成切换。
+- 验证：服务器 `docker compose ps` 中 mysql/backend/frontend healthy、nginx running；`http://106.54.21.252:3000/` 返回 200，`/api/health` 返回成功，`18080` 无监听，宿主机 `80` 仍返回原站点。
