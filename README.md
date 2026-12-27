@@ -16,7 +16,7 @@ Personal Profile is a full-stack personal site. It combines a public portfolio/b
 - Frontend: Next.js 14 App Router, React 18, TypeScript, Tailwind CSS, Ant Design, Zustand.
 - Backend: Go, Gin, GORM, MySQL, JWT.
 - Content: Notion for blog and Daily entries.
-- Deployment: Vercel for the frontend, Docker/Docker Compose for local orchestration.
+- Deployment: self-hosted Docker Compose production stack (nginx + frontend + backend + MySQL) under `deploy/`; Vercel currently serves the maintenance landing page; Docker Compose also works for local orchestration.
 
 ## Repository Structure
 
@@ -114,7 +114,7 @@ mysql -u pp_app -p --default-character-set=utf8mb4 personal_profile < backend/mi
 
 Additional feature migrations and seeds live in the same directory. Check `docs/dev-harness/schema.md` and `docs/dev-harness/progress-log.md` before applying only part of the set.
 
-## Docker Compose
+## Docker Compose (Local Development)
 
 Run the site and API stack:
 
@@ -125,8 +125,25 @@ docker compose up --build
 Services:
 
 - Frontend: http://localhost:3000
-- Backend: http://localhost:8080
+- Backend: http://localhost:8080 (host port is for local development only)
 - MySQL: localhost:3306
+
+The browser bundle calls the backend directly at `http://localhost:8080` in this
+mode (baked in via the `NEXT_PUBLIC_API_BASE` build arg of the base compose file).
+
+## Production Deployment
+
+Production runs the same base compose file plus an explicit override layer
+(nginx same-origin reverse proxy, no host ports except nginx :3000, secrets from
+a root `.env`). Full deploy/update/backup/rollback SOP: see
+[`deploy/README.md`](deploy/README.md).
+
+```bash
+docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml up -d --build
+```
+
+Note: in production the Go backend has no host port; verify health through the
+nginx entry (`curl http://127.0.0.1:3000/api/health`), not `:8080`.
 
 ## Useful Commands
 

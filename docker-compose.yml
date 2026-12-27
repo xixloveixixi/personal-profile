@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   mysql:
     image: mysql:8
@@ -40,10 +38,17 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # Baked into the browser bundle at build time (dev: call backend directly
+        # on the mapped host port, same as before; prod override sets this to "").
+        NEXT_PUBLIC_API_BASE: http://localhost:8080
     ports:
       - "3000:3000"
     environment:
-      NEXT_PUBLIC_API_BASE: http://backend:8080
+      # Server-side (SSR) API base, read at runtime by lib/api/client.ts.
+      INTERNAL_API_BASE: http://backend:8080
+      NOTION_TOKEN: ${NOTION_TOKEN:-}
+      NOTION_DATABASE_ID: ${NOTION_DATABASE_ID:-}
     depends_on:
       backend:
         condition: service_started

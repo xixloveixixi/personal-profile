@@ -381,6 +381,10 @@
 
 ## 快速验证
 
+> 以下 `localhost:8080` 为本地开发/直跑后端场景。生产部署中 backend 不暴露宿主
+> 端口，验证需走 nginx 同源入口（`curl http://127.0.0.1:3000/api/health`），
+> 完整 SOP 见 `deploy/README.md`。
+
 ```bash
 # 健康检查
 curl http://localhost:8080/api/health

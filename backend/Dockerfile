@@ -7,6 +7,8 @@ RUN CGO_ENABLED=0 go build -o server ./cmd/server
 
 FROM alpine:3.19
 WORKDIR /app
-COPY --from=builder /app/server .
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+COPY --from=builder --chown=appuser:appgroup /app/server .
+USER appuser
 EXPOSE 8080
 CMD ["./server"]

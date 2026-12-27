@@ -46,6 +46,9 @@ yarn-error.log*
 .env.test.local
 .env.production.local
 
+# Production database dumps (server-local, never commit)
+/backups/
+
 # Vercel
 .vercel
 
