@@ -92,6 +92,9 @@ $COMPOSE up -d
 
 `up -d` 只会重建配置/镜像有变化的容器；mysql 容器不受影响（数据在卷里）。
 
+构建如遇网络超时（`go mod download` / `npm ci`），见第 10 节：构建默认走国内
+镜像源，并可用 `--build-arg` 覆盖。
+
 ### 4.3 数据库 migration 必须手工灌（重要）
 
 `docker-entrypoint-initdb.d` **只在数据卷首次初始化时执行**。对已运行的生产库，
@@ -210,3 +213,31 @@ $COMPOSE exec -T -e MYSQL_PWD="$MYSQL_APP_PASSWORD" mysql \
   docker 内部网络；后续加固可在维护窗口内 `ALTER USER` 并同步修改基础 compose。
 - 备份目录 `backups/` 与 `.env` 均为服务器本地文件，已在 `.gitignore` 忽略，
   严禁提交。
+
+## 10. 构建期网络（默认国内镜像源，可覆盖）
+
+服务器（腾讯云，大陆网络）直连 `proxy.golang.org` / `registry.npmjs.org` 会超时
+（旧镜像构建于网络环境不同的时期）。构建链路默认走国内镜像源，均为可覆盖的
+构建参数：
+
+| 环节 | ARG | 默认值 | 位置 |
+| --- | --- | --- | --- |
+| backend `go mod download` | `GOPROXY` | `https://goproxy.cn,direct` | `backend/Dockerfile` builder 阶段（`ENV GOPROXY=$GOPROXY`） |
+| frontend `npm ci` | `NPM_REGISTRY` | `https://registry.npmmirror.com` | `Dockerfile` deps 阶段（`npm config set registry`；builder 阶段不跑 npm install，无需声明） |
+
+覆盖示例（海外环境或内网制品库）：
+
+```bash
+$COMPOSE build \
+  --build-arg GOPROXY=https://proxy.golang.org,direct \
+  --build-arg NPM_REGISTRY=https://registry.npmjs.org
+```
+
+compose 级 `--build-arg` 会传给所有被构建的服务，Dockerfile 未声明的 ARG 会被
+忽略（仅告警），可安全整包传。
+
+其余构建期网络依赖已排查：两个 Dockerfile 无 `apk add`/字体/二进制下载，前端
+无 `next/font/google`，lockfile 无需本地编译的原生依赖。基础镜像（node:20-alpine、
+golang:1.26-alpine、alpine:3.19、nginx:1.27-alpine、mysql:8）的拉取由 Docker
+daemon 配置决定，与上述 ARG 无关；如 pull 失败请给 daemon 配 registry-mirrors
+或按 `docs/dev-harness/pitfalls.md` 的镜像源经验处理。

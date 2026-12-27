@@ -1,5 +1,9 @@
 FROM golang:1.26-alpine AS builder
 WORKDIR /app
+# Go module proxy: default CN mirror (mainland build hosts); override with
+# --build-arg GOPROXY=https://proxy.golang.org,direct elsewhere.
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=$GOPROXY
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .

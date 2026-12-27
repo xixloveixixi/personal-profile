@@ -1,7 +1,11 @@
 FROM node:20-alpine AS deps
 WORKDIR /app
+# npm registry: default CN mirror (mainland build hosts); override with
+# --build-arg NPM_REGISTRY=https://registry.npmjs.org elsewhere.
+# npm ci only runs in this stage (builder copies node_modules from here).
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm config set registry "$NPM_REGISTRY" && npm ci
 
 FROM node:20-alpine AS builder
 WORKDIR /app
