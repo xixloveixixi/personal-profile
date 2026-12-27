@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- about_timeline 增量种子：百度在线网络技术（北京）有限公司实习经历
 -- 数据来源：本地后台已公开的时间线条目。
 -- 幂等：按 owner_id + entry_id 唯一索引 upsert。

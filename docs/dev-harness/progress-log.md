@@ -5195,3 +5195,11 @@
 - 验证：服务器 `docker compose ps` 中 mysql/backend/frontend healthy、nginx running；`http://106.54.21.252:3000/` 返回 200，`/api/health` 返回成功，`18080` 无监听，宿主机 `80` 仍返回原站点。
 - 登录排障：浏览器同源请求仍携带 `Origin`，后端 CORS 中间件未配置服务器入口地址时返回 403 空响应，前端表现为 `Unexpected end of JSON input`。
 - 已将 CORS 中间件改为可配置启用；服务器专用 override 设置 `BACKEND_CORS_ENABLED=false` 并重建 backend。通过 Nginx 的登录请求返回结构化 JSON，不再因 Origin 校验产生空 403。
+
+## 2026-12-27（生产部署配置回流与 deploy/ 层统一）
+
+- 只读回收服务器 `/opt/personal-profile` 线上配置并回流仓库：新增 `deploy/docker-compose.override.yml`（nginx 同源入口、`!reset` 清宿主端口、healthcheck、logging/restart、机密 `:?` 插值）、`deploy/nginx/default.conf`（线上原版，含 `/_next/image` 30d proxy_cache 与 `/_next/static` 1y immutable）、`deploy/.env.example`（仅变量名占位）与 `deploy/README.md`（部署/更新/备份/手工灌 migration/回滚 SOP、共享服务器警示、维护页 middleware 说明）。
+- 语义合并 `lib/api/client.ts`（浏览器同源 `/api`、SSR 走 `INTERNAL_API_BASE`）与两个 Dockerfile 的非 root 用户加固；前端 Dockerfile 新增 `NEXT_PUBLIC_API_BASE` 构建参数，基础 compose（方式 A）浏览器端行为与原先完全一致。
+- 与 main 已有的根级 `docker-compose.server.override.yml` + `nginx/default.conf`（2026-09-07 系列闭环产物）统一：删除根级重复文件，由 `deploy/` 层承接全部语义，避免双份生产配置漂移。
+- 12 个 migration/seed 首行 `SET NAMES utf8mb4;` 按去重单行回流（服务器侧为误重复两行；该声明是 2026-09-07 中文乱码修复的组成部分，非噪音）；`BACKEND_CORS_ENABLED=false` 由 main 新增的后端开关生效，修正了此前“代码不读取”的过时结论。
+- 验证：`npm run type-check`、`npm run harness:check`、dev/prod 双层 `docker compose config`、生产参数镜像实建 + bundle 烤入检查（客户端 bundle 无绝对 API 地址）、非 root 冒烟（HTTP 200）、`go build ./...` 均通过；PR #1（`feat/deploy-config-upstream`）待 owner 审，服务器侧未做任何变更。

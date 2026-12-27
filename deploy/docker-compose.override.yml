@@ -24,10 +24,11 @@ services:
     environment:
       BACKEND_DB_DSN: "pp_app:${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD missing, copy deploy/.env.example to .env first}@tcp(mysql:3306)/personal_profile?charset=utf8mb4&parseTime=True&loc=Local"
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET missing, copy deploy/.env.example to .env first}
-      # 注意：当前后端代码并不读取 BACKEND_CORS_ENABLED（实际生效的是
-      # BACKEND_CORS_ALLOWED_ORIGINS + localhost:3000-3009 开发白名单）。
-      # 生产走 nginx 同源反代，浏览器请求基本不触发 CORS。此变量为与线上
-      # 现行配置保持一致而保留，无副作用。
+      # 后端已实现该开关（config.CORSEnabled，默认 true）。服务器实测：同源
+      # POST 浏览器仍会携带 Origin，旧 CORS 中间件未把生产入口加入白名单时
+      # 返回 403 空响应（表现为登录失败）。生产走 nginx 同源反代，直接关闭
+      # 校验；backend 无宿主端口，暴露面仅 nginx 入口。开发（方式 A）不受
+      # 影响：默认 true + localhost:3000-3009 白名单。
       BACKEND_CORS_ENABLED: "false"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]

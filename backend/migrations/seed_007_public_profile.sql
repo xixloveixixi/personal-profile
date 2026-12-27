@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- public_profile 测试环境种子数据
 -- 数据来源：公开页面现有 fallback 文案；仅用于本地 / 测试环境初始化。
 -- 幂等：按 owner_id 唯一索引 upsert。

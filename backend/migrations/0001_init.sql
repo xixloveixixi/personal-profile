@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- Stage 2 init: 4 张公开数据表
 -- 与 docs/dev-harness/schema.md 已冻结 DDL 一致。
 -- 灌入命令（本机）：

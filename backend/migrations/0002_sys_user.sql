@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- Stage 3 / FB-3: sys_user 表
 -- 与 docs/dev-harness/schema.md 已冻结 DDL 一致。
 -- 灌入命令（本机）：

@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- Migration: about_timeline 表
 -- 对齐 schema.md about_timeline DDL
 -- owner_id 字段当前固定为 1

@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- Migration: portfolio_project 表
 -- 对齐 schema.md portfolio_project DDL
 -- owner_id 字段 Stage 2 固定为 1

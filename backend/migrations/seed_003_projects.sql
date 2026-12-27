@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- portfolio_project 种子数据（5 个项目）
 -- 执行方式：mysql -u pp_app -p personal_profile --default-character-set=utf8mb4 < backend/migrations/seed_003_projects.sql
 -- 幂等：使用 INSERT ... ON DUPLICATE KEY UPDATE（基于 uk_owner_slug 唯一索引）

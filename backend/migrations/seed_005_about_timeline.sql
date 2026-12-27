@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- about_timeline 种子数据
 -- 数据来源：content/about/timeline.json
 -- 执行方式：mysql -u pp_app -p personal_profile --default-character-set=utf8mb4 < backend/migrations/seed_005_about_timeline.sql

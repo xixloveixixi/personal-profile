@@ -108,8 +108,10 @@ $COMPOSE exec -T -e MYSQL_PWD="$MYSQL_APP_PASSWORD" mysql \
   < backend/migrations/<新增文件>.sql
 ```
 
-> `SET NAMES utf8mb4` / `--default-character-set=utf8mb4`：含中文的 SQL 必须
-> 以 utf8mb4 灌入（mysql:8 默认即 utf8mb4，显式声明是防御性写法）。
+> 含中文的 SQL 必须以 utf8mb4 解析：全部 migration/seed 文件首行已内置
+> `SET NAMES utf8mb4;`（与线上初始化行为一致；服务器侧曾误加为重复两行，
+> 仓库已去重为单行）。手工灌库时仍建议带 `--default-character-set=utf8mb4`
+> 双保险。
 
 ## 5. 发版验证清单
 
@@ -194,9 +196,15 @@ $COMPOSE exec -T -e MYSQL_PWD="$MYSQL_APP_PASSWORD" mysql \
 - `app/api/*` 的 Next 路由处理器（AI chat 等，已随学习工作台下线）在生产被
   nginx `/api/ → backend` 整体遮蔽，不可达；重新启用需在 nginx 增加更精确的
   location 区分。
-- `BACKEND_CORS_ENABLED` 当前后端代码并不读取（实际生效的是
-  `BACKEND_CORS_ALLOWED_ORIGINS` + localhost 开发白名单），override 中保留仅为
-  与线上现行配置一致，无副作用。
+- `BACKEND_CORS_ENABLED=false`：后端已实现该开关（默认 `true`）。同源 POST 浏览器
+  仍会携带 `Origin`，开启校验且白名单未含生产入口时会返回 403 空响应（服务器登录
+  曾实际触发，见 progress-log 2026-09-07）。生产经 nginx 同源反代故关闭校验；
+  backend 无宿主端口，暴露面限于 nginx 入口。本地开发（方式 A）不受影响：
+  默认 `true` + `BACKEND_CORS_ALLOWED_ORIGINS` / localhost:3000-3009 白名单仍生效。
+- 历史设计/计划文档（`docs/superpowers/` 下 2026-09-07 nginx 同源系列）描述的是
+  早期根级方案（根 `nginx/default.conf` + `docker-compose.server.override.yml`），
+  该方案已统一进 `deploy/` 层并删除根级文件；语义一致且更完整（生产缓存块、机密
+  插值、logging、SOP），部署一律以本目录为准。
 - `MYSQL_ROOT_PASSWORD` 仍沿用基础 compose 中的历史默认值（生产数据卷首次初始化
   时已固化，事后改 compose 不影响既有卷）。生产 mysql 无宿主端口，暴露面限于
   docker 内部网络；后续加固可在维护窗口内 `ALTER USER` 并同步修改基础 compose。

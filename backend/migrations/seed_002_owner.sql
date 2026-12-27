@@ -1,3 +1,4 @@
+SET NAMES utf8mb4;
 -- Stage 3 / FB-3: 种子 owner 用户
 -- 密码: owner123 (bcrypt cost=10)
 -- 灌入命令（本机）：
